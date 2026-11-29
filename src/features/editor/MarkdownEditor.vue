@@ -280,7 +280,9 @@ function buildLanguageConfig(
   const isPlainTextFallback = sizeBytes > PLAIN_TEXT_FALLBACK_BYTES;
   const lang = isPlainTextFallback
     ? { id: 'plaintext' as const, label: 'Plain Text', isMarkdown: false }
-    : detectDocumentLanguage(path, content);
+    : path
+      ? detectDocumentLanguage(path, content)
+      : { id: 'markdown' as const, label: 'Markdown', isMarkdown: true };
 
   const proseSize = editorSettings.value?.tabSizeProse ?? 2;
   const indent: FileIndentation = lang.isMarkdown
@@ -933,15 +935,21 @@ function switchToTab(tab: EditorTab | null): void {
     return;
   }
 
-  // 当无 id 文档首次保存补写 ULID 导致 tab.key 从 path:... 升级为 ULID 时，
+  // 当无 id 文档首次保存补写 ULID，或新建空白草稿（draft:...）首次另存为物理文件导致 tab.key 升级时，
   // 同一文档的 key 迁移应原地继承当前活跃的 view.state，绝不从池中取回旧快照覆盖正文。
+  const isSameFileKeyMigration =
+    currentTabAbsPath !== null && currentTabAbsPath !== '' && currentTabAbsPath === tab?.absPath;
+  const isUntitledSaveAsMigration =
+    Boolean(currentTabKey?.startsWith('draft:')) &&
+    currentTabAbsPath === '' &&
+    Boolean(tab?.absPath) &&
+    view.state.doc.toString() === tab?.draftBody;
   if (
     tab &&
     !tab.evicted &&
     currentTabKey &&
     currentTabKey !== tab.key &&
-    currentTabAbsPath !== null &&
-    currentTabAbsPath === tab.absPath &&
+    (isSameFileKeyMigration || isUntitledSaveAsMigration) &&
     !editorTabsStore.tabs.some((item) => item.key === currentTabKey)
   ) {
     currentTabKey = tab.key;

@@ -15,7 +15,7 @@ use crate::domain::note::{
     compose_note, compute_body_hash, meta_patch_ops, parse_note, CheckNoteDiskStateArgs,
     ConflictInfo, CreateNoteArgs, NoteDiskState, NoteDiskStateKind, NoteDoc, NoteMeta,
     NoteMetaPatch, NoteType, NoteUpdateMetaArgs, ReadNoteArgs, RelPathArgs, RenameNoteArgs,
-    WriteNoteArgs, WriteResult, INBOX_REL_PATH,
+    SaveAsNoteArgs, WriteNoteArgs, WriteResult, INBOX_REL_PATH,
 };
 use crate::domain::template::{builtin_template, render_template, TemplateVars};
 use crate::infra::fs::{atomic_write_str, map_io_error, prune_backups};
@@ -329,6 +329,112 @@ pub fn note_create(pm: &PersistenceManager, args: CreateNoteArgs) -> Result<Note
         pm,
         ReadNoteArgs {
             abs_path: abs_path.to_string_lossy().to_string(),
+        },
+    )
+}
+
+fn has_custom_draft_meta(meta: &NoteMeta) -> bool {
+    meta.doc_type != NoteType::Note
+        || !meta.tags.is_empty()
+        || meta.open_dir.is_some()
+        || meta.code_workspace.is_some()
+        || meta.terminal_dir.is_some()
+        || meta.pinned
+        || meta.archived
+}
+
+/// Saves an untitled draft (or document body + optional metadata) to an explicit target path (`D-0014`).
+/// When saved inside the active library as Markdown, back-fills ULID and updates the SQLite index.
+pub fn note_save_as(pm: &PersistenceManager, args: SaveAsNoteArgs) -> Result<NoteDoc, AppError> {
+    let trimmed = args.abs_path.trim();
+    if trimmed.is_empty() {
+        return Err(AppError::new(
+            ErrorCode::ValidationError,
+            "保存路径不能为空",
+        ));
+    }
+    let abs_path = expand_input_path(trimmed);
+    pm.with_file_write_lock(&abs_path, || note_save_as_locked(pm, &abs_path, &args))
+}
+
+fn note_save_as_locked(
+    pm: &PersistenceManager,
+    abs_path: &Path,
+    args: &SaveAsNoteArgs,
+) -> Result<NoteDoc, AppError> {
+    if let Some(parent) = abs_path.parent() {
+        if !parent.as_os_str().is_empty() {
+            fs::create_dir_all(parent)
+                .map_err(|e| map_io_error(e, "Failed to create target parent directory"))?;
+        }
+    }
+    let root = pm.current_library_root()?.map(PathBuf::from);
+    let canonical_abs = PathBuf::from(crate::application::persistence::canonicalize_watch_path(
+        abs_path,
+    ));
+    let rel_path = root.as_deref().and_then(|r| {
+        resolve_rel_path(r, abs_path).or_else(|| resolve_rel_path(r, &canonical_abs))
+    });
+    let is_library = rel_path.is_some();
+    let is_md = is_markdown_path(abs_path);
+
+    let new_content = if is_md {
+        let should_emit_frontmatter =
+            is_library || args.meta.as_ref().is_some_and(has_custom_draft_meta);
+        if should_emit_frontmatter {
+            let mut meta = args.meta.clone().unwrap_or_default();
+            if is_library && meta.id.is_none() {
+                meta.id = Some(generate_ulid());
+            }
+            if meta.created.is_none() {
+                meta.created = Some(Local::now().format("%Y-%m-%d").to_string());
+            }
+            let minimal_yaml = build_minimal_yaml(&meta);
+            let block = build_frontmatter_block(&minimal_yaml);
+            compose_note(Some(&block), &args.body)
+        } else {
+            args.body.clone()
+        }
+    } else {
+        args.body.clone()
+    };
+
+    let body_hash = if is_md {
+        let stem = abs_path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("note");
+        let parsed = parse_note(&new_content, stem);
+        compute_body_hash(&parsed.body)
+    } else {
+        compute_body_hash(&new_content)
+    };
+
+    pm.record_self_write(abs_path, &body_hash);
+    if let Err(err) = atomic_write_str(abs_path, &new_content) {
+        pm.clear_self_write(abs_path);
+        return Err(err);
+    }
+
+    let (mtime_ms, size_bytes) = file_mtime_and_size(abs_path)?;
+    if let Some(rel) = rel_path {
+        if is_md {
+            index_single_note(pm, &rel, &new_content, mtime_ms, size_bytes as i64)?;
+        }
+    }
+
+    if let Some(ref recovery_key) = args.clear_recovery_key {
+        if !recovery_key.trim().is_empty() {
+            let _ = pm.clear_recovery_snapshot(recovery_key);
+        }
+    }
+    let abs_lossy = abs_path.to_string_lossy();
+    let _ = pm.clear_recovery_snapshot(&abs_lossy);
+
+    note_read(
+        pm,
+        ReadNoteArgs {
+            abs_path: abs_lossy.to_string(),
         },
     )
 }

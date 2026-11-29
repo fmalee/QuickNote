@@ -19,7 +19,7 @@ use crate::infra::fs::map_io_error;
 pub use batch::{notes_backfill_missing_ids, tags_batch_rename};
 pub use crud::{
     note_check_disk_state, note_create, note_delete, note_delete_with, note_read, note_rename,
-    note_update_meta, note_write, MAX_EDITABLE_FILE_BYTES,
+    note_save_as, note_update_meta, note_write, MAX_EDITABLE_FILE_BYTES,
 };
 pub use media::{
     assets_clean_unused, assets_clean_unused_with, assets_scan_unused, note_save_image,

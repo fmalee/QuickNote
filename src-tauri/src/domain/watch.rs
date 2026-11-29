@@ -51,6 +51,8 @@ pub struct RecoverySnapshot {
     pub title: Option<String>,
     pub dirty_body: String,
     pub base_body_hash: String,
+    #[serde(default)]
+    pub draft_meta: Option<NoteMeta>,
     #[specta(type = specta_typescript::Number)]
     pub updated_at: i64,
 }
@@ -67,6 +69,8 @@ pub struct SaveRecoverySnapshotArgs {
     pub title: Option<String>,
     pub dirty_body: String,
     pub base_body_hash: String,
+    #[serde(default)]
+    pub draft_meta: Option<NoteMeta>,
 }
 
 /// Arguments for `recovery_snapshot_clear` (`C6.1`, `D-0014`).

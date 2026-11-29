@@ -24,8 +24,8 @@ pub use types::{
     ConflictInfo, CreateNoteArgs, DirNode, ExportPdfArgs, IndexPhase, IndexStatus, NavTreeSnapshot,
     NoteDiskState, NoteDiskStateKind, NoteDoc, NoteMeta, NoteMetaPatch, NoteSummary, NoteType,
     NoteUpdateMetaArgs, NotesFilterArgs, PathCompleteArgs, PathEntry, ReadNoteArgs, RelPathArgs,
-    RelatedNoteItem, RelatedReason, RenameNoteArgs, SaveImageArgs, SavedImageResult,
-    ScanUnusedAssetsArgs, SearchItemKind, SearchQueryArgs, SearchResponse, SearchResultItem,
-    SearchSource, TagNode, TagRenameArgs, TagRenameResult, UnusedAssetEntry,
+    RelatedNoteItem, RelatedReason, RenameNoteArgs, SaveAsNoteArgs, SaveImageArgs,
+    SavedImageResult, ScanUnusedAssetsArgs, SearchItemKind, SearchQueryArgs, SearchResponse,
+    SearchResultItem, SearchSource, TagNode, TagRenameArgs, TagRenameResult, UnusedAssetEntry,
     UnusedAssetsScanResult, WriteNoteArgs, WriteResult,
 };

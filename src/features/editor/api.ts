@@ -18,6 +18,7 @@ import type {
   RecoverySnapshot,
   ResolveExternalArgs,
   RunExternalArgs,
+  SaveAsNoteArgs,
   SaveImageArgs,
   SaveRecoverySnapshotArgs,
   SavedImageResult,
@@ -37,10 +38,12 @@ import {
   noteCheckDiskState,
   noteExportPdf,
   noteRead,
+  noteSaveAs,
   noteSaveImage,
   noteUpdateMeta,
   noteWrite,
   notesList,
+  pickNoteSavePath as pickNoteSavePathIpc,
   recoverySnapshotClear,
   recoverySnapshotSave,
   recoverySnapshotsList,
@@ -81,6 +84,14 @@ export async function clearRecoverySnapshot(args: ClearRecoverySnapshotArgs): Pr
 
 export function writeNote(args: WriteNoteArgs): Promise<WriteResult> {
   return noteWrite(args);
+}
+
+export async function saveAsNote(args: SaveAsNoteArgs): Promise<NoteDoc> {
+  return await noteSaveAs(args);
+}
+
+export async function pickNoteSavePath(defaultPath?: string | null): Promise<string | null> {
+  return await pickNoteSavePathIpc(defaultPath);
 }
 
 export function updateNoteMeta(args: NoteUpdateMetaArgs): Promise<NoteDoc> {

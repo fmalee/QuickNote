@@ -5,7 +5,7 @@ import { QnBadge, QnContextMenu, type ContextMenuEntry } from '@/components';
 import { useNotesStore } from '@/features/notes';
 import { useSettingsStore } from '@/features/settings';
 import { actionRegistry } from '@/lib/actions';
-import { deriveTabTitle } from './core/tabModel';
+import { deriveTabTitle, isUntitledTab } from './core/tabModel';
 import { type EditorTab, useEditorTabsStore } from './store';
 import {
   buildExternalContextMenuItems,
@@ -287,6 +287,9 @@ function getTabTitle(tab: EditorTab): string {
 }
 
 function isExternalTab(tab: EditorTab): boolean {
+  if (isUntitledTab(tab)) {
+    return false;
+  }
   if (tab.doc) {
     return !tab.doc.isLibrary;
   }

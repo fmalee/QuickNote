@@ -5,14 +5,14 @@ use std::path::{Path, PathBuf};
 use quicknote_lib::application::capture::CaptureManager;
 use quicknote_lib::application::library::set_library_root;
 use quicknote_lib::application::notes::{
-    note_check_disk_state, note_create, note_read, note_write,
+    note_check_disk_state, note_create, note_read, note_save_as, note_write,
 };
 use quicknote_lib::application::persistence::PersistenceManager;
 use quicknote_lib::domain::capture::AppendNoteArgs;
 use quicknote_lib::domain::markdown::{extract_headings, heading_to_slug};
 use quicknote_lib::domain::note::{
-    parse_note, CheckNoteDiskStateArgs, CreateNoteArgs, NoteDiskStateKind, ReadNoteArgs,
-    WriteNoteArgs, INBOX_REL_PATH,
+    parse_note, CheckNoteDiskStateArgs, CreateNoteArgs, NoteDiskStateKind, NoteMeta, NoteType,
+    ReadNoteArgs, SaveAsNoteArgs, WriteNoteArgs, INBOX_REL_PATH,
 };
 use quicknote_lib::domain::settings::SetRootArgs;
 use quicknote_lib::domain::ui_state::CaptureMode;
@@ -159,6 +159,7 @@ fn quickbar_draft_and_recovery_snapshots_lifecycle() -> Result<(), Box<dyn std::
         title: Some(doc.meta.title.clone()),
         dirty_body: "# 崩溃恢复测试\n\n未保存的脏正文。\n".to_string(),
         base_body_hash: doc.body_hash.clone(),
+        draft_meta: None,
         updated_at: 1_700_000_123_000,
     };
     pm.save_recovery_snapshot(&snap)?;
@@ -243,6 +244,7 @@ fn external_file_disk_state_check_and_cross_restart_hot_exit_persistence(
             title: Some("config.ts".to_string()),
             dirty_body: "export const v = 99; // local unsaved\n".to_string(),
             base_body_hash: ext_doc.body_hash.clone(),
+            draft_meta: None,
             updated_at: 1_700_000_200_000,
         })?;
         pm.save_recovery_snapshot(&RecoverySnapshot {
@@ -252,6 +254,7 @@ fn external_file_disk_state_check_and_cross_restart_hot_exit_persistence(
             title: Some("未命名草稿".to_string()),
             dirty_body: "临时记录，无物理文件\n".to_string(),
             base_body_hash: String::new(),
+            draft_meta: None,
             updated_at: 1_700_000_300_000,
         })?;
         pm.update_main_window_geometry(260, 140, 1440, 900)?;
@@ -285,6 +288,80 @@ fn external_file_disk_state_check_and_cross_restart_hot_exit_persistence(
         },
     )?;
     assert_eq!(deleted.kind, NoteDiskStateKind::Deleted);
+
+    Ok(())
+}
+
+#[test]
+fn note_save_as_persists_untitled_draft_with_meta_indexes_vault_and_clears_recovery(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let app_dir = TempDir::new()?;
+    let vault_dir = TempDir::new()?;
+    let external_dir = TempDir::new()?;
+
+    let pm = PersistenceManager::open(app_dir.path().to_path_buf())?;
+    set_library_root(
+        &pm,
+        SetRootArgs {
+            root: vault_dir.path().to_string_lossy().to_string(),
+            create_if_missing: true,
+        },
+    )?;
+
+    let draft_key = "draft:untitled-save-as-1";
+    let draft_meta = NoteMeta {
+        id: None,
+        title: "空白草稿转正".to_string(),
+        doc_type: NoteType::Doc,
+        tags: vec!["scratch".to_string(), "idea".to_string()],
+        open_dir: Some("/tmp/project".to_string()),
+        ..NoteMeta::default()
+    };
+    pm.save_recovery_snapshot(&RecoverySnapshot {
+        tab_key: Some(draft_key.to_string()),
+        abs_path: String::new(),
+        rel_path: None,
+        title: Some("空白草稿转正".to_string()),
+        dirty_body: "# 空白草稿转正\n\n待保存的正文。\n".to_string(),
+        base_body_hash: String::new(),
+        draft_meta: Some(draft_meta.clone()),
+        updated_at: 1_700_000_500_000,
+    })?;
+
+    // 1. 保存到笔记库内 -> 自动生成 ULID、写入 Frontmatter、建立索引并清除原草稿快照
+    let target_in_vault = vault_dir.path().join("notes").join("空白草稿转正.md");
+    let saved = note_save_as(
+        &pm,
+        SaveAsNoteArgs {
+            abs_path: target_in_vault.to_string_lossy().to_string(),
+            body: "# 空白草稿转正\n\n待保存的正文。\n".to_string(),
+            meta: Some(draft_meta),
+            clear_recovery_key: Some(draft_key.to_string()),
+        },
+    )?;
+
+    assert!(saved.is_library);
+    assert_eq!(saved.rel_path.as_deref(), Some("notes/空白草稿转正.md"));
+    assert!(saved.meta.id.is_some());
+    assert_eq!(saved.meta.doc_type, NoteType::Doc);
+    assert_eq!(saved.meta.tags, vec!["scratch", "idea"]);
+    assert_eq!(saved.meta.open_dir.as_deref(), Some("/tmp/project"));
+    assert!(pm.list_recovery_snapshots()?.is_empty());
+
+    // 2. 无自定义元数据的纯正文保存到库外 -> 不强加 Frontmatter
+    let external_target = external_dir.path().join("plain.md");
+    let ext_saved = note_save_as(
+        &pm,
+        SaveAsNoteArgs {
+            abs_path: external_target.to_string_lossy().to_string(),
+            body: "# 纯外部笔记\n\n无 frontmatter。\n".to_string(),
+            meta: Some(NoteMeta::default()),
+            clear_recovery_key: None,
+        },
+    )?;
+    assert!(!ext_saved.is_library);
+    let raw_ext = fs::read_to_string(&external_target)?;
+    assert!(raw_ext.starts_with("# 纯外部笔记"));
 
     Ok(())
 }

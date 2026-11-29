@@ -27,7 +27,9 @@ import {
   listRecoverySnapshots,
   parseConflictInfo,
   patchUiState,
+  pickNoteSavePath,
   readNote,
+  saveAsNote,
   saveRecoverySnapshot,
   subscribeFsExternalChange,
   updateNoteMeta,
@@ -37,9 +39,13 @@ import type { DocTabStub } from './core/docSession';
 import { DEFAULT_EDITOR_STATE_POOL_CAPACITY, EditorStatePool } from './core/editorPool';
 import { extractAssetRefsFromMarkdown } from './extensions/markdownImages';
 import {
+  applyMetaPatchToNoteMeta,
   buildTabFromDoc,
+  buildUntitledTab,
   DEFAULT_INBOX_BLOAT_THRESHOLD_LINES,
   DEFAULT_RECOVERY_DEBOUNCE_MS,
+  DEFAULT_UNTITLED_TITLE,
+  deriveH1TitleFromMarkdown,
   deriveTabTitle,
   type EditorConflictState,
   type EditorPoolEntry,
@@ -47,28 +53,34 @@ import {
   type EditorScrollTarget,
   type EditorStatusInfo,
   type EditorTab,
+  hasCustomDraftMeta,
   isSameNoteMeta,
+  isUntitledTab,
   MAX_CLOSED_STACK_SIZE,
   needsExternalFrontmatterConfirm,
   type OpenNoteOptions,
   type PendingCloseConfirm,
   toDocTabStub,
   toTabItemState,
+  UNTITLED_TAB_KEY_PREFIX,
 } from './core/tabModel';
 
 export {
   DEFAULT_INBOX_BLOAT_THRESHOLD_LINES,
   DEFAULT_RECOVERY_DEBOUNCE_MS,
+  DEFAULT_UNTITLED_TITLE,
   type EditorConflictState,
   type EditorPoolEntry,
   type EditorSaveStatus,
   type EditorScrollTarget,
   type EditorStatusInfo,
   type EditorTab,
+  isUntitledTab,
   MAX_CLOSED_STACK_SIZE,
   needsExternalFrontmatterConfirm,
   type OpenNoteOptions,
   type PendingCloseConfirm,
+  UNTITLED_TAB_KEY_PREFIX,
 };
 
 const TABS_PERSIST_DEBOUNCE_MS = 250;
@@ -112,6 +124,7 @@ export const useEditorTabsStore = defineStore('editorTabs', () => {
   let persistTimer: ReturnType<typeof setTimeout> | null = null;
   let scrollSeq = 0;
   let tabActivationSeq = 0;
+  let untitledSeq = 0;
   let unlistenExternalChange: UnlistenFn | null = null;
   let lastQuickBarAppendedRelPath: string | null = null;
   const recoveryTimers = new Map<string, ReturnType<typeof setTimeout>>();
@@ -263,7 +276,9 @@ export const useEditorTabsStore = defineStore('editorTabs', () => {
     if (!tab) {
       return false;
     }
-    return tab.isDirty || tab.conflictState !== null || tab.saveStatus === 'saving';
+    return (
+      isUntitledTab(tab) || tab.isDirty || tab.conflictState !== null || tab.saveStatus === 'saving'
+    );
   }
 
   function evictOverflowTabs(): string[] {
@@ -503,6 +518,7 @@ export const useEditorTabsStore = defineStore('editorTabs', () => {
         title: deriveTabTitle(tab),
         dirtyBody: tab.draftBody,
         baseBodyHash: tab.baseBodyHash,
+        draftMeta: isUntitledTab(tab) ? (tab.doc?.meta ?? null) : null,
       });
     } catch {
       // 草稿快照失败不阻断正常编辑或独立单元测试
@@ -663,6 +679,20 @@ export const useEditorTabsStore = defineStore('editorTabs', () => {
   }
 
   async function hydrateTabFromDisk(tab: EditorTab): Promise<boolean> {
+    if (isUntitledTab(tab)) {
+      if (!tab.doc) {
+        const rebuilt = buildUntitledTab(tab.key, tab.cachedTitle || DEFAULT_UNTITLED_TITLE, {
+          body: tab.draftBody,
+          scrollTop: tab.scrollTop,
+          cursorPos: tab.cursorPos,
+        });
+        tab.doc = rebuilt.doc;
+      }
+      tab.evicted = false;
+      tab.isMissing = false;
+      syncTabToPool(tab, { touch: true });
+      return true;
+    }
     const pendingRecovery = findPendingRecoveryForTab(tab);
     const hadInMemoryDirty = tab.isDirty;
 
@@ -846,6 +876,39 @@ export const useEditorTabsStore = defineStore('editorTabs', () => {
     }
   }
 
+  function nextUntitledTitle(): string {
+    const used = new Set(tabs.value.map((tab) => deriveTabTitle(tab)));
+    if (!used.has(DEFAULT_UNTITLED_TITLE)) {
+      return DEFAULT_UNTITLED_TITLE;
+    }
+    let idx = 2;
+    while (used.has(`${DEFAULT_UNTITLED_TITLE} ${idx}`)) {
+      idx += 1;
+    }
+    return `${DEFAULT_UNTITLED_TITLE} ${idx}`;
+  }
+
+  function createUntitledTab(): EditorTab {
+    lastQuickBarAppendedRelPath = null;
+    errorMessage.value = null;
+
+    const currentActive = activeTab.value;
+    if (currentActive && currentActive.isDirty) {
+      void persistRecoverySnapshotForTab(currentActive);
+    }
+
+    untitledSeq += 1;
+    const key = `${UNTITLED_TAB_KEY_PREFIX}${Date.now().toString(36)}-${untitledSeq.toString(36)}`;
+    const title = nextUntitledTitle();
+    const tab = buildUntitledTab(key, title);
+    tabs.value.push(tab);
+    activeKey.value = tab.key;
+    syncTabToPool(tab, { resetState: true, touch: true });
+    evictOverflowTabs();
+    persistTabsDebounced();
+    return tab;
+  }
+
   async function openNoteByAbsPath(
     absPath: string,
     options: OpenNoteOptions & { line?: number | null } = {},
@@ -942,6 +1005,30 @@ export const useEditorTabsStore = defineStore('editorTabs', () => {
       promoted = true;
     }
 
+    if (isUntitledTab(tab)) {
+      const h1Title = deriveH1TitleFromMarkdown(newBody);
+      if (h1Title && tab.doc) {
+        tab.doc.meta.title = h1Title;
+        tab.cachedTitle = h1Title;
+      }
+      const untitledDirty = newBody.length > 0 || hasCustomDraftMeta(tab.doc?.meta);
+      if (!untitledDirty) {
+        tab.isDirty = false;
+        tab.saveStatus = 'saved';
+        syncTabToPool(tab, { touch: true });
+        void clearTabRecoverySnapshot(tab);
+      } else {
+        tab.isDirty = true;
+        tab.saveStatus = 'dirty';
+        syncTabToPool(tab, { touch: true });
+        scheduleRecoverySnapshot(tab);
+      }
+      if (promoted) {
+        persistTabsDebounced();
+      }
+      return;
+    }
+
     const matchesDiskSaved =
       tab.doc !== null && tab.conflictState === null && !tab.isMissing && newBody === tab.doc.body;
 
@@ -1012,6 +1099,100 @@ export const useEditorTabsStore = defineStore('editorTabs', () => {
     };
   }
 
+  function buildDefaultSavePathForUntitled(tab: EditorTab): string {
+    const rawTitle = deriveTabTitle(tab).trim() || DEFAULT_UNTITLED_TITLE;
+    const sanitized =
+      rawTitle
+        .replace(/[/\\:*?"<>|]/g, '-')
+        .replace(/\s+/g, ' ')
+        .trim() || DEFAULT_UNTITLED_TITLE;
+    const fileName = /\.(md|markdown)$/i.test(sanitized) ? sanitized : `${sanitized}.md`;
+    const libraryRoot = settingsStore.snapshot?.settings?.libraryRoot?.trim();
+    if (libraryRoot) {
+      const cleanRoot = libraryRoot.replace(/\/+$/, '');
+      return `${cleanRoot}/${fileName}`;
+    }
+    return fileName;
+  }
+
+  async function saveUntitledTabAsFile(tab: EditorTab): Promise<boolean> {
+    const oldKey = tab.key;
+    const defaultPath = buildDefaultSavePathForUntitled(tab);
+    let pickedPath: string | null = null;
+    try {
+      pickedPath = await pickNoteSavePath(defaultPath);
+    } catch (error) {
+      reportEditorError(error, '打开保存对话框失败');
+      return false;
+    }
+    if (!pickedPath) {
+      return false;
+    }
+
+    const savingBody = tab.draftBody;
+    tab.saveStatus = 'saving';
+    try {
+      const savedDoc = await saveAsNote({
+        absPath: pickedPath,
+        body: savingBody,
+        meta: tab.doc?.meta ?? null,
+        clearRecoveryKey: oldKey,
+      });
+
+      recordRecentSelfWrittenHash(savedDoc.absPath, savedDoc.bodyHash);
+
+      // 如果目标文件已在另一个标签页打开，先移除旧重复标签，原地保留当前编辑标签与状态
+      const duplicateIdx = tabs.value.findIndex(
+        (item) =>
+          item.key !== oldKey && (item.absPath === savedDoc.absPath || item.key === savedDoc.key),
+      );
+      if (duplicateIdx >= 0) {
+        const dup = tabs.value[duplicateIdx];
+        if (dup) {
+          editorStatePool.delete(dup.key);
+          clearAllRecoveryTimersForTab(dup);
+        }
+        tabs.value.splice(duplicateIdx, 1);
+      }
+
+      tab.key = savedDoc.key;
+      tab.relPath = savedDoc.relPath;
+      tab.absPath = savedDoc.absPath;
+      tab.doc = savedDoc;
+      tab.baseBodyHash = savedDoc.bodyHash;
+      tab.cachedTitle = savedDoc.meta.title?.trim() || null;
+      tab.isMissing = false;
+      tab.evicted = false;
+      tab.conflictState = null;
+
+      if (activeKey.value === oldKey) {
+        activeKey.value = savedDoc.key;
+      }
+      migratePoolKey(oldKey, savedDoc.key);
+      await clearTabRecoverySnapshot({ absPath: '', key: oldKey });
+
+      if (tab.draftBody !== savingBody) {
+        tab.isDirty = true;
+        tab.saveStatus = 'dirty';
+        scheduleRecoverySnapshot(tab);
+      } else {
+        tab.isDirty = false;
+        tab.saveStatus = 'saved';
+      }
+
+      syncTabToPool(tab, { touch: true });
+      evictOverflowTabs();
+      recordLastActiveDoc(savedDoc);
+      persistTabsDebounced();
+      notifyNotesRefresh();
+      return true;
+    } catch (error) {
+      tab.saveStatus = 'error';
+      reportEditorError(error, '保存文档失败');
+      return false;
+    }
+  }
+
   async function saveTab(key: string): Promise<boolean> {
     const existingInFlight = inFlightSaveMap.get(key);
     if (existingInFlight) {
@@ -1024,6 +1205,15 @@ export const useEditorTabsStore = defineStore('editorTabs', () => {
     }
     if (tab.saveStatus === 'saving') {
       return false;
+    }
+
+    if (isUntitledTab(tab)) {
+      const saveAsPromise = saveUntitledTabAsFile(tab).finally(() => {
+        inFlightSaveMap.delete(key);
+        inFlightSaveMap.delete(tab.key);
+      });
+      inFlightSaveMap.set(key, saveAsPromise);
+      return saveAsPromise;
     }
 
     if (!tab.isDirty && tab.draftBody === tab.doc.body) {
@@ -1149,7 +1339,7 @@ export const useEditorTabsStore = defineStore('editorTabs', () => {
     }
     if (
       tab.saveStatus === 'saving' ||
-      !tab.isDirty ||
+      (!tab.isDirty && !(options.manual && isUntitledTab(tab))) ||
       tab.conflictState !== null ||
       tab.isMissing
     ) {
@@ -1898,6 +2088,24 @@ export const useEditorTabsStore = defineStore('editorTabs', () => {
       let seenPreview = false;
 
       for (const item of uiState.tabs.items) {
+        if (item.key.startsWith(UNTITLED_TAB_KEY_PREFIX) && !item.absPath) {
+          const recovery = pendingRecoveryByKey.get(item.key) ?? null;
+          const restoredUntitled = buildUntitledTab(
+            item.key,
+            recovery?.title?.trim() || DEFAULT_UNTITLED_TITLE,
+            {
+              body: recovery?.dirtyBody ?? '',
+              meta: recovery?.draftMeta ?? null,
+              scrollTop: item.scrollTop,
+              cursorPos: item.cursorPos,
+            },
+          );
+          restored.push(restoredUntitled);
+          syncTabToPool(restoredUntitled, { resetState: true, touch: false });
+          pendingRecoveryByKey.delete(item.key);
+          continue;
+        }
+
         const matched =
           (item.relPath ? byRelPath.get(item.relPath) : undefined) ?? byKey.get(item.key) ?? null;
         const resolvedRelPath = matched?.relPath ?? item.relPath;
@@ -2099,6 +2307,25 @@ export const useEditorTabsStore = defineStore('editorTabs', () => {
       return null;
     }
     errorMessage.value = null;
+    if (isUntitledTab(tab)) {
+      const nextMeta = applyMetaPatchToNoteMeta(tab.doc.meta, patch);
+      tab.doc = {
+        ...tab.doc,
+        meta: nextMeta,
+        mtimeMs: Date.now(),
+      };
+      tab.cachedTitle = nextMeta.title?.trim() || tab.cachedTitle;
+      const untitledDirty = tab.draftBody.length > 0 || hasCustomDraftMeta(nextMeta);
+      tab.isDirty = untitledDirty;
+      tab.saveStatus = untitledDirty ? 'dirty' : 'saved';
+      syncTabToPool(tab, { touch: true });
+      if (untitledDirty) {
+        scheduleRecoverySnapshot(tab);
+      } else {
+        void clearTabRecoverySnapshot(tab);
+      }
+      return tab.doc;
+    }
     try {
       const updatedDoc = await updateNoteMeta({
         absPath: tab.absPath,
@@ -2166,7 +2393,7 @@ export const useEditorTabsStore = defineStore('editorTabs', () => {
 
   async function refreshOpenTabsMetaFromDisk(): Promise<void> {
     for (const tab of tabs.value) {
-      if (tab.evicted) {
+      if (tab.evicted || isUntitledTab(tab) || !tab.absPath) {
         continue;
       }
       try {
@@ -2236,6 +2463,7 @@ export const useEditorTabsStore = defineStore('editorTabs', () => {
     isTabInPool,
     openNote,
     openNoteByAbsPath,
+    createUntitledTab,
     activateTab,
     activateTabByIndex,
     promoteTabToPinned,

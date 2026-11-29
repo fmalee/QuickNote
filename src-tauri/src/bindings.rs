@@ -24,9 +24,9 @@ use crate::domain::note::{
     ConflictInfo, CreateNoteArgs, DirNode, ExportPdfArgs, IndexPhase, IndexStatus, NavTreeSnapshot,
     NoteDiskState, NoteDiskStateKind, NoteDoc, NoteMeta, NoteMetaPatch, NoteSummary, NoteType,
     NoteUpdateMetaArgs, NotesFilterArgs, PathCompleteArgs, PathEntry, ReadNoteArgs, RelPathArgs,
-    RelatedNoteItem, RelatedReason, RenameNoteArgs, SaveImageArgs, SavedImageResult,
-    ScanUnusedAssetsArgs, SearchItemKind, SearchQueryArgs, SearchResponse, SearchResultItem,
-    SearchSource, TagNode, TagRenameArgs, TagRenameResult, UnusedAssetEntry,
+    RelatedNoteItem, RelatedReason, RenameNoteArgs, SaveAsNoteArgs, SaveImageArgs,
+    SavedImageResult, ScanUnusedAssetsArgs, SearchItemKind, SearchQueryArgs, SearchResponse,
+    SearchResultItem, SearchSource, TagNode, TagRenameArgs, TagRenameResult, UnusedAssetEntry,
     UnusedAssetsScanResult, WriteNoteArgs, WriteResult,
 };
 use crate::domain::settings::{
@@ -131,6 +131,7 @@ pub fn collect_types() -> Types {
         .register::<NoteDiskState>()
         .register::<CreateNoteArgs>()
         .register::<WriteNoteArgs>()
+        .register::<SaveAsNoteArgs>()
         .register::<WriteResult>()
         .register::<SaveImageArgs>()
         .register::<SavedImageResult>()

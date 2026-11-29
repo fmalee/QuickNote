@@ -146,6 +146,18 @@ pub struct WriteNoteArgs {
     pub base_body_hash: String,
 }
 
+/// Arguments for `note_save_as` (saves an untitled scratchpad draft or document to a chosen path) (`D-0014`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SaveAsNoteArgs {
+    pub abs_path: String,
+    pub body: String,
+    #[serde(default)]
+    pub meta: Option<NoteMeta>,
+    #[serde(default)]
+    pub clear_recovery_key: Option<String>,
+}
+
 /// Result of `note_write`; `updated_meta` is set when ULID was back-filled or derived title changed (`D-0006`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]

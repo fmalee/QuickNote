@@ -14,6 +14,7 @@ import {
   InboxExtractModal,
   MarkdownEditor,
   copyMarkdownAsRichText,
+  isUntitledTab,
   useEditorTabsStore,
   useExternalActions,
 } from '@/features/editor';
@@ -134,7 +135,8 @@ function buildActionContext(): ActionContext {
     hasActiveDoc: Boolean(activeDoc),
     hasSelection: Boolean(activeTab?.hasSelection),
     hasTerminalSelection: terminalStore.hasSelection,
-    isMarkdown: /\.(md|markdown)$/i.test(pathForKind),
+    isMarkdown:
+      Boolean(activeTab && isUntitledTab(activeTab)) || /\.(md|markdown)$/i.test(pathForKind),
     isInbox: relPath === 'inbox.md',
   };
 }
@@ -313,7 +315,9 @@ function bindMainWindowActions(): void {
     actionRegistry.bindHandler('window.save', () =>
       editorTabsStore.flushSave(undefined, { manual: true }),
     ),
-    actionRegistry.bindHandler('window.newNote', () => notesStore.openNewNoteModal()),
+    actionRegistry.bindHandler('window.newNote', () => {
+      editorTabsStore.createUntitledTab();
+    }),
     actionRegistry.bindHandler(
       'editor.moveSelectionToNewNote',
       () => editorTabsStore.openInboxExtractModal(),

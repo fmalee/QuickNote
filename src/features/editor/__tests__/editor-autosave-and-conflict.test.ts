@@ -15,6 +15,8 @@ import type {
 const {
   mockNoteRead,
   mockNoteWrite,
+  mockNoteSaveAs,
+  mockPickNoteSavePath,
   mockNoteCheckDiskState,
   mockRecoverySnapshotSave,
   mockRecoverySnapshotsList,
@@ -30,6 +32,8 @@ const {
 } = vi.hoisted(() => ({
   mockNoteRead: vi.fn(),
   mockNoteWrite: vi.fn(),
+  mockNoteSaveAs: vi.fn(),
+  mockPickNoteSavePath: vi.fn(),
   mockNoteCheckDiskState: vi.fn(),
   mockRecoverySnapshotSave: vi.fn(),
   mockRecoverySnapshotsList: vi.fn(),
@@ -49,6 +53,8 @@ vi.mock('@/lib/ipc/commands', () => ({
     typeof err === 'object' && err !== null && 'code' in err && 'message' in err,
   noteRead: mockNoteRead,
   noteWrite: mockNoteWrite,
+  noteSaveAs: mockNoteSaveAs,
+  pickNoteSavePath: mockPickNoteSavePath,
   noteCheckDiskState: mockNoteCheckDiskState,
   recoverySnapshotSave: mockRecoverySnapshotSave,
   recoverySnapshotsList: mockRecoverySnapshotsList,
@@ -124,6 +130,8 @@ describe('editor autosave, ULID backfill and external change handling', () => {
 
     mockNoteRead.mockReset();
     mockNoteWrite.mockReset();
+    mockNoteSaveAs.mockReset();
+    mockPickNoteSavePath.mockReset();
     mockNoteCheckDiskState.mockReset();
     mockRecoverySnapshotSave.mockReset();
     mockRecoverySnapshotsList.mockReset();
@@ -891,5 +899,132 @@ describe('editor autosave, ULID backfill and external change handling', () => {
     expect(mockNoteWrite).toHaveBeenCalledWith(
       expect.objectContaining({ absPath: docB.absPath, body: 'B 本地修改' }),
     );
+  });
+
+  it('新建空白草稿文档：无物理文件直接编辑、元数据随草稿持久化、重启无损恢复并支持标准保存升级', async () => {
+    const store = useEditorTabsStore();
+
+    // 1. 新建空白标签（不走模板弹窗、不写物理文件）
+    const tab1 = store.createUntitledTab();
+    expect(tab1.key.startsWith('draft:')).toBe(true);
+    expect(tab1.absPath).toBe('');
+    expect(tab1.doc?.isLibrary).toBe(true);
+    expect(tab1.doc?.meta.title).toBe('未命名');
+    expect(tab1.isDirty).toBe(false);
+    expect(mockNoteWrite).not.toHaveBeenCalled();
+
+    // 空标签直接关闭不弹窗
+    const tab2 = store.createUntitledTab();
+    expect(tab2.doc?.meta.title).toBe('未命名 2');
+    store.closeTab(tab2.key);
+    expect(store.pendingCloseConfirm).toBeNull();
+    expect(store.tabs).toHaveLength(1);
+
+    // 2. 编辑正文 + 设置元数据（标签与工作区）-> 自动派生 H1 标题并持久化至 recovery/
+    store.updateTabBody(tab1.key, '# 临时想法\n\n第一条记录');
+    await store.updateActiveMeta({ tags: ['idea', 'draft'], openDir: '/tmp/workspace' });
+    await vi.advanceTimersByTimeAsync(400);
+
+    expect(store.activeTab?.isDirty).toBe(true);
+    expect(store.activeTab?.doc?.meta.title).toBe('临时想法');
+    expect(store.activeTab?.doc?.meta.tags).toEqual(['idea', 'draft']);
+    expect(mockRecoverySnapshotSave).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        tabKey: tab1.key,
+        absPath: '',
+        dirtyBody: '# 临时想法\n\n第一条记录',
+        draftMeta: expect.objectContaining({
+          title: '临时想法',
+          tags: ['idea', 'draft'],
+          openDir: '/tmp/workspace',
+        }),
+      }),
+    );
+
+    // 3. 模拟重启恢复：从 ui-state.json + recovery/ 无损还原空白草稿正文、元数据与滚动进度
+    const persistedKey = tab1.key;
+    const savedUiState = makeUiState();
+    savedUiState.tabs = {
+      activeKey: persistedKey,
+      closedStack: [],
+      items: [
+        {
+          key: persistedKey,
+          relPath: null,
+          absPath: '',
+          isPinned: true,
+          isPreview: false,
+          scrollTop: 310,
+          cursorPos: 10,
+        },
+      ],
+    };
+    mockUiStateGet.mockResolvedValueOnce(savedUiState);
+    mockRecoverySnapshotsList.mockResolvedValueOnce([
+      {
+        tabKey: persistedKey,
+        absPath: '',
+        relPath: null,
+        title: '临时想法',
+        dirtyBody: '# 临时想法\n\n第一条记录',
+        baseBodyHash: '',
+        draftMeta: makeMeta({
+          id: null,
+          title: '临时想法',
+          tags: ['idea', 'draft'],
+          openDir: '/tmp/workspace',
+        }),
+        updatedAt: 9000,
+      },
+    ]);
+
+    setActivePinia(createPinia());
+    const restartedStore = useEditorTabsStore();
+    await restartedStore.restoreTabsFromUiState();
+
+    expect(restartedStore.activeTab?.key).toBe(persistedKey);
+    expect(restartedStore.activeTab?.isMissing).toBe(false);
+    expect(restartedStore.activeTab?.isDirty).toBe(true);
+    expect(restartedStore.activeTab?.draftBody).toBe('# 临时想法\n\n第一条记录');
+    expect(restartedStore.activeTab?.doc?.meta.tags).toEqual(['idea', 'draft']);
+    expect(restartedStore.activeTab?.scrollTop).toBe(310);
+    expect(mockNoteRead).not.toHaveBeenCalled();
+
+    // 4. 手动 ⌘S：用户取消保存对话框 -> 保持空白草稿态
+    mockPickNoteSavePath.mockResolvedValueOnce(null);
+    await restartedStore.flushSave(undefined, { manual: true });
+    expect(mockNoteSaveAs).not.toHaveBeenCalled();
+    expect(restartedStore.activeTab?.key).toBe(persistedKey);
+
+    // 5. 手动 ⌘S：选择物理路径 -> 调用 noteSaveAs 并原地升级为库内物理文件标签、清除草稿快照
+    const savedDoc = makeDoc({
+      key: '01JSAVEDUNTITLED0000000001',
+      relPath: '临时想法.md',
+      absPath: '/vault/临时想法.md',
+      body: '# 临时想法\n\n第一条记录',
+      bodyHash: 'hash-saved-untitled',
+      meta: makeMeta({
+        id: '01JSAVEDUNTITLED0000000001',
+        title: '临时想法',
+        tags: ['idea', 'draft'],
+        openDir: '/tmp/workspace',
+      }),
+    });
+    mockPickNoteSavePath.mockResolvedValueOnce('/vault/临时想法.md');
+    mockNoteSaveAs.mockResolvedValueOnce(savedDoc);
+
+    await restartedStore.flushSave(undefined, { manual: true });
+    expect(mockNoteSaveAs).toHaveBeenCalledWith(
+      expect.objectContaining({
+        absPath: '/vault/临时想法.md',
+        body: '# 临时想法\n\n第一条记录',
+        clearRecoveryKey: persistedKey,
+      }),
+    );
+    expect(restartedStore.activeKey).toBe('01JSAVEDUNTITLED0000000001');
+    expect(restartedStore.activeTab?.absPath).toBe('/vault/临时想法.md');
+    expect(restartedStore.activeTab?.isDirty).toBe(false);
+    expect(restartedStore.activeTab?.saveStatus).toBe('saved');
+    expect(mockRecoverySnapshotClear).toHaveBeenCalledWith({ storageKey: persistedKey });
   });
 });

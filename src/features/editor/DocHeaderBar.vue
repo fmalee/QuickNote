@@ -50,6 +50,9 @@ const isMarkdown = computed(() => {
   if (!currentDoc) {
     return false;
   }
+  if (!currentDoc.absPath && currentDoc.key.startsWith('draft:')) {
+    return true;
+  }
   const path = currentDoc.absPath || currentDoc.relPath || '';
   return /\.(md|markdown)$/i.test(path);
 });

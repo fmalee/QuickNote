@@ -50,6 +50,7 @@ import type {
   ResolveExternalArgs,
   ResolvedTarget,
   RunExternalArgs,
+  SaveAsNoteArgs,
   SaveImageArgs,
   SaveRecoverySnapshotArgs,
   SavedImageResult,
@@ -226,6 +227,10 @@ export function noteCreate(args: CreateNoteArgs): Promise<NoteDoc> {
   return invoke<NoteDoc>('note_create', { args });
 }
 
+export function noteSaveAs(args: SaveAsNoteArgs): Promise<NoteDoc> {
+  return invoke<NoteDoc>('note_save_as', { args });
+}
+
 export function noteWrite(args: WriteNoteArgs): Promise<WriteResult> {
   return invoke<WriteResult>('note_write', { args });
 }
@@ -386,6 +391,16 @@ export function noteExportPdf(args: ExportPdfArgs): Promise<void> {
 }
 
 const BACKUP_YAML_FILTER = [{ name: 'YAML', extensions: ['yaml', 'yml'] }];
+const NOTE_SAVE_FILTERS = [{ name: 'Markdown', extensions: ['md', 'markdown'] }];
+
+/** 弹出系统保存窗口用于保存新建空白草稿，返回所选路径；用户取消时返回 null。 */
+export async function pickNoteSavePath(defaultPath?: string | null): Promise<string | null> {
+  const picked = await saveDialog({
+    defaultPath: defaultPath ?? undefined,
+    filters: NOTE_SAVE_FILTERS,
+  });
+  return typeof picked === 'string' && picked.length > 0 ? picked : null;
+}
 
 /** 弹出系统保存窗口，返回所选路径；用户取消时返回 null。 */
 export async function pickBackupSavePath(defaultPath?: string | null): Promise<string | null> {

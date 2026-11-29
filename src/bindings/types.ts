@@ -619,6 +619,7 @@ export type RecoverySnapshot = {
 	title?: string | null,
 	dirtyBody: string,
 	baseBodyHash: string,
+	draftMeta?: NoteMeta | null,
 	updatedAt: number,
 };
 
@@ -669,6 +670,14 @@ export type RunExternalArgs = {
 	dirPath: string | null,
 };
 
+/**  Arguments for `note_save_as` (saves an untitled scratchpad draft or document to a chosen path) (`D-0014`). */
+export type SaveAsNoteArgs = {
+	absPath: string,
+	body: string,
+	meta?: NoteMeta | null,
+	clearRecoveryKey?: string | null,
+};
+
 /**  Arguments for `note_save_image` (`C4.2`, `v4` §5.6.3). */
 export type SaveImageArgs = {
 	sourcePath: string | null,
@@ -685,6 +694,7 @@ export type SaveRecoverySnapshotArgs = {
 	title?: string | null,
 	dirtyBody: string,
 	baseBodyHash: string,
+	draftMeta?: NoteMeta | null,
 };
 
 /**  Result returned by `note_save_image` (`C4.2`, `v4` §5.6.3). */

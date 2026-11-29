@@ -8,7 +8,8 @@ use crate::application::notes::{
     assets_clean_unused as clean_unused_assets_uc, assets_scan_unused as scan_unused_assets_uc,
     note_check_disk_state as check_disk_state_uc, note_create as create_uc,
     note_delete as delete_uc, note_read as read_uc, note_rename as rename_uc,
-    note_save_image as save_image_uc, note_update_meta as update_meta_uc, note_write as write_uc,
+    note_save_as as save_as_uc, note_save_image as save_image_uc,
+    note_update_meta as update_meta_uc, note_write as write_uc,
     notes_backfill_missing_ids as backfill_ids_uc, notes_get_related as related_uc,
     notes_get_tree_and_tags as tree_uc, notes_list as list_uc, tags_batch_rename as tag_rename_uc,
 };
@@ -18,8 +19,8 @@ use crate::domain::note::{
     BackfillIdsResult, CheckNoteDiskStateArgs, CleanUnusedAssetsArgs, CleanUnusedAssetsResult,
     CreateNoteArgs, ExportPdfArgs, NavTreeSnapshot, NoteDiskState, NoteDoc, NoteSummary,
     NoteUpdateMetaArgs, NotesFilterArgs, ReadNoteArgs, RelPathArgs, RelatedNoteItem,
-    RenameNoteArgs, SaveImageArgs, SavedImageResult, ScanUnusedAssetsArgs, TagRenameArgs,
-    TagRenameResult, UnusedAssetsScanResult, WriteNoteArgs, WriteResult,
+    RenameNoteArgs, SaveAsNoteArgs, SaveImageArgs, SavedImageResult, ScanUnusedAssetsArgs,
+    TagRenameArgs, TagRenameResult, UnusedAssetsScanResult, WriteNoteArgs, WriteResult,
 };
 use crate::domain::watch::{ClearRecoverySnapshotArgs, RecoverySnapshot, SaveRecoverySnapshotArgs};
 use crate::infra::fs::{expand_tilde, map_io_error};
@@ -70,6 +71,7 @@ pub fn recovery_snapshot_save(
         title: args.title,
         dirty_body: args.dirty_body,
         base_body_hash: args.base_body_hash,
+        draft_meta: args.draft_meta,
         updated_at: Utc::now().timestamp_millis(),
     };
     pm.save_recovery_snapshot(&snapshot)?;
@@ -97,6 +99,14 @@ pub fn note_create(
     args: CreateNoteArgs,
 ) -> Result<NoteDoc, AppError> {
     create_uc(&pm, args)
+}
+
+#[tauri::command]
+pub fn note_save_as(
+    pm: State<'_, Arc<PersistenceManager>>,
+    args: SaveAsNoteArgs,
+) -> Result<NoteDoc, AppError> {
+    save_as_uc(&pm, args)
 }
 
 #[tauri::command]

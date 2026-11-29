@@ -1098,6 +1098,7 @@ pub fn run() -> Result<(), tauri::Error> {
             commands::notes::recovery_snapshots_list,
             commands::notes::recovery_snapshot_clear,
             commands::notes::note_create,
+            commands::notes::note_save_as,
             commands::notes::note_write,
             commands::notes::note_update_meta,
             commands::notes::note_rename,
