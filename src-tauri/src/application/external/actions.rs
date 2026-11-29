@@ -181,10 +181,16 @@ pub fn external_action_run(
             Ok(())
         }
         ExternalActionId::ExternalTerminal => {
-            let candidate = dir_path
-                .or_else(|| effective.default_terminal_cwd.clone())
-                .or_else(|| effective.project_root.clone())
-                .or(external_parent_dir);
+            let candidate = if !is_library_doc {
+                dir_path
+                    .or(external_parent_dir)
+                    .or_else(|| effective.default_terminal_cwd.clone())
+                    .or_else(|| effective.project_root.clone())
+            } else {
+                dir_path
+                    .or_else(|| effective.default_terminal_cwd.clone())
+                    .or_else(|| effective.project_root.clone())
+            };
             let dir = require_existing_dir(candidate.as_deref())?;
             let app_cfg = apply_app_override(&settings.terminal, &effective, "terminal");
             launcher.open_terminal(&app_cfg, &dir)

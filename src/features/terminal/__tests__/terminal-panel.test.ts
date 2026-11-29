@@ -3,6 +3,7 @@ import { createSSRApp } from 'vue';
 import { renderToString } from 'vue/server-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { NoteDoc, TerminalExitPayload, TerminalSessionInfo } from '@/bindings/types';
+import { useEditorTabsStore } from '@/features/editor';
 
 const {
   mockExternalActionRun,
@@ -571,5 +572,107 @@ describe('M4-02 embedded terminal panel & key isolation', () => {
     expect(errorHtml).toContain('data-testid="terminal-error-banner"');
     expect(errorHtml).toContain('qn-banner--danger');
     expect(errorHtml).toContain('设置 &gt; 外部与搜索 &gt; 外部终端');
+  });
+
+  it('passes Control+` through to outer actions and auto-cds idle session when switching to an external file', async () => {
+    expect(
+      evaluateTerminalKeyEvent(
+        {
+          type: 'keydown',
+          key: '`',
+          code: 'Backquote',
+          metaKey: false,
+          ctrlKey: true,
+          altKey: false,
+          shiftKey: false,
+        },
+        false,
+      ),
+    ).toBe('pass_to_outer_actions');
+
+    const store = useTerminalStore();
+    const tabsStore = useEditorTabsStore();
+
+    // 先在笔记库目录启动终端会话
+    mockTerminalSpawn.mockResolvedValueOnce({
+      sessionId: 'term-vault',
+      workspaceKey: 'default',
+      cwd: '/vault',
+      hasActiveForegroundChild: false,
+      outputPaused: false,
+      state: 'active',
+    } satisfies TerminalSessionInfo);
+    await store.spawnOrFocusContext({
+      workspaceKey: 'default',
+      workspaceLabel: '默认工作区',
+      cwd: '/vault',
+      source: 'library-root',
+    });
+    expect(store.activeSession?.cwd).toBe('/vault');
+
+    // 切换到外部文件
+    tabsStore.tabs = [
+      {
+        key: 'path:/etc/nginx/nginx.conf',
+        relPath: null,
+        absPath: '/etc/nginx/nginx.conf',
+        isPinned: true,
+        isPreview: false,
+        scrollTop: 0,
+        cursorPos: 0,
+        doc: {
+          key: 'path:/etc/nginx/nginx.conf',
+          relPath: null,
+          absPath: '/etc/nginx/nginx.conf',
+          isLibrary: false,
+          isInbox: false,
+          meta: {
+            id: null,
+            title: 'nginx.conf',
+            docType: 'note',
+            tags: [],
+            openDir: null,
+            codeWorkspace: null,
+            terminalDir: null,
+            created: null,
+            pinned: false,
+            archived: false,
+            metaError: null,
+          },
+          body: '',
+          bodyHash: '',
+          mtimeMs: 0,
+          sizeBytes: 0,
+        },
+        cachedTitle: 'nginx.conf',
+        isDirty: false,
+        isMissing: false,
+        draftBody: '',
+        baseBodyHash: '',
+        conflictState: null,
+        saveStatus: 'saved',
+        cursorLine: 1,
+        cursorCol: 1,
+        selectionFromLine: 1,
+        selectionToLine: 1,
+        hasSelection: false,
+        syncSeq: 0,
+      },
+    ];
+    tabsStore.activeKey = 'path:/etc/nginx/nginx.conf';
+
+    // 空闲状态下展开终端面板，自动 cd 到外部文件所在目录
+    await store.syncPanelVisibility(true);
+    expect(mockTerminalWrite).toHaveBeenCalled();
+    expect(store.activeSession?.cwd).toBe('/etc/nginx');
+
+    // 在外部终端打开时同样优先使用外部文件目录
+    mockExternalActionRun.mockClear();
+    await store.openCurrentCwdInExternalTerminal();
+    expect(mockExternalActionRun).toHaveBeenCalledWith({
+      id: 'external.terminal',
+      absPath: null,
+      dirPath: '/etc/nginx',
+    });
   });
 });

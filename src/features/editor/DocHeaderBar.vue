@@ -358,6 +358,16 @@ function handleSiblingsLoaded(listing: ExternalDirectoryListing): void {
   siblingDirPath.value = listing.rootPath;
 }
 
+async function handleTogglePinnedDoc(event: Event): Promise<void> {
+  const currentDoc = doc.value;
+  if (!currentDoc || !currentDoc.isLibrary) {
+    return;
+  }
+  const target = event.target as HTMLInputElement | null;
+  const nextPinned = target ? target.checked : !currentDoc.meta.pinned;
+  await commitMetaPatch({ pinned: nextPinned });
+}
+
 async function handleOpenInVsCode(): Promise<void> {
   await externalActions.executeAction('external.vscode');
 }
@@ -387,7 +397,15 @@ function cancelExternalFrontmatter(): void {
 <template>
   <header v-if="doc" class="qn-doc-header" data-testid="doc-header-bar">
     <div class="qn-doc-header__top">
-      <div v-if="isMarkdown" class="qn-doc-header__tags" data-testid="doc-header-tags">
+      <div
+        v-if="isExternalDoc"
+        class="qn-doc-header__external-path"
+        data-testid="doc-header-external-path"
+        :title="doc.absPath"
+      >
+        {{ doc.absPath }}
+      </div>
+      <div v-else-if="isMarkdown" class="qn-doc-header__tags" data-testid="doc-header-tags">
         <span v-for="tag in doc.meta.tags" :key="tag" class="qn-doc-header__tag-chip">
           <span>#{{ tag }}</span>
           <button
@@ -412,17 +430,8 @@ function cancelExternalFrontmatter(): void {
       <div v-else class="qn-doc-header__tags-spacer" />
 
       <div class="qn-doc-header__controls">
-        <QnBadge
-          v-if="isExternalDoc"
-          tone="accent"
-          size="sm"
-          data-testid="doc-header-external-badge"
-        >
-          外部
-        </QnBadge>
-
         <QnButton
-          v-if="isMarkdown && isInboxWithSelection"
+          v-if="!isExternalDoc && isMarkdown && isInboxWithSelection"
           variant="secondary"
           size="sm"
           data-testid="inbox-extract-btn"
@@ -430,6 +439,69 @@ function cancelExternalFrontmatter(): void {
         >
           移到新笔记…
         </QnButton>
+
+        <template v-if="isExternalDoc">
+          <label
+            :class="[
+              'qn-doc-header__check-control',
+              { 'qn-doc-header__check-control--disabled': bookmarkBusy },
+            ]"
+            title="固定或取消固定此外部文件书签"
+          >
+            <input
+              type="checkbox"
+              :checked="isCurrentFileBookmarked"
+              :disabled="bookmarkBusy"
+              data-testid="doc-header-pin-external-checkbox"
+              @change="handleToggleFileBookmark"
+            />
+            <span>固定书签</span>
+          </label>
+
+          <label
+            :class="[
+              'qn-doc-header__check-control',
+              { 'qn-doc-header__check-control--disabled': bookmarkBusy },
+            ]"
+            title="固定或取消固定当前文件所在目录"
+          >
+            <input
+              type="checkbox"
+              :checked="isCurrentDirBookmarked"
+              :disabled="bookmarkBusy"
+              data-testid="doc-header-bookmark-dir-checkbox"
+              @change="handleToggleDirBookmark"
+            />
+            <span>固定目录</span>
+          </label>
+
+          <div class="qn-doc-header__prop-anchor">
+            <QnButton
+              variant="ghost"
+              size="sm"
+              data-testid="doc-header-siblings-btn"
+              @click="handleToggleSiblingsPopover"
+            >
+              同目录文件 ▾
+            </QnButton>
+            <SiblingFilesPopover
+              :open="siblingsOpen"
+              :doc-path="doc.absPath"
+              @close="siblingsOpen = false"
+              @loaded="handleSiblingsLoaded"
+            />
+          </div>
+        </template>
+
+        <label v-else-if="isMarkdown" class="qn-doc-header__check-control" title="置顶当前文档">
+          <input
+            type="checkbox"
+            :checked="doc.meta.pinned"
+            data-testid="doc-header-pinned-checkbox"
+            @change="handleTogglePinnedDoc"
+          />
+          <span>置顶</span>
+        </label>
 
         <QnButton
           variant="ghost"
@@ -493,59 +565,6 @@ function cancelExternalFrontmatter(): void {
             :items="moreMenuItems"
             @select="handleMoreMenuSelect"
             @close="moreMenuOpen = false"
-          />
-        </div>
-      </div>
-    </div>
-
-    <div
-      v-if="isExternalDoc"
-      class="qn-doc-header__external-bar"
-      data-testid="doc-header-external-bar"
-    >
-      <span
-        class="qn-doc-header__external-path"
-        data-testid="doc-header-external-path"
-        :title="doc.absPath"
-      >
-        {{ doc.absPath }}
-      </span>
-
-      <div class="qn-doc-header__external-actions">
-        <QnButton
-          variant="ghost"
-          size="sm"
-          :disabled="bookmarkBusy"
-          data-testid="doc-header-pin-external-btn"
-          @click="handleToggleFileBookmark"
-        >
-          {{ isCurrentFileBookmarked ? '取消固定书签' : '收藏文件书签' }}
-        </QnButton>
-
-        <QnButton
-          variant="ghost"
-          size="sm"
-          :disabled="bookmarkBusy"
-          data-testid="doc-header-bookmark-dir-btn"
-          @click="handleToggleDirBookmark"
-        >
-          {{ isCurrentDirBookmarked ? '取消目录书签' : '收藏目录书签' }}
-        </QnButton>
-
-        <div class="qn-doc-header__prop-anchor">
-          <QnButton
-            variant="ghost"
-            size="sm"
-            data-testid="doc-header-siblings-btn"
-            @click="handleToggleSiblingsPopover"
-          >
-            同目录文件 ▾
-          </QnButton>
-          <SiblingFilesPopover
-            :open="siblingsOpen"
-            :doc-path="doc.absPath"
-            @close="siblingsOpen = false"
-            @loaded="handleSiblingsLoaded"
           />
         </div>
       </div>
@@ -674,18 +693,6 @@ function cancelExternalFrontmatter(): void {
   line-height: 1.5;
 }
 
-.qn-doc-header__external-bar {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--qn-space-2);
-  padding: var(--qn-space-1) var(--qn-space-2);
-  border-radius: var(--qn-radius-sm);
-  background-color: var(--qn-bg-sidebar);
-  border: 1px solid var(--qn-border-subtle);
-}
-
 .qn-doc-header__external-path {
   flex: 1;
   min-width: 0;
@@ -697,10 +704,32 @@ function cancelExternalFrontmatter(): void {
   white-space: nowrap;
 }
 
-.qn-doc-header__external-actions {
-  display: flex;
+.qn-doc-header__check-control {
+  display: inline-flex;
   align-items: center;
   gap: var(--qn-space-1);
-  flex-shrink: 0;
+  padding: 2px var(--qn-space-1);
+  border-radius: var(--qn-radius-sm);
+  font-size: var(--qn-text-xs);
+  color: var(--qn-text-secondary);
+  cursor: pointer;
+  user-select: none;
+  white-space: nowrap;
+}
+
+.qn-doc-header__check-control:hover {
+  background-color: var(--qn-bg-hover);
+  color: var(--qn-text-primary);
+}
+
+.qn-doc-header__check-control--disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.qn-doc-header__check-control input[type='checkbox'] {
+  margin: 0;
+  accent-color: var(--qn-accent);
+  cursor: inherit;
 }
 </style>

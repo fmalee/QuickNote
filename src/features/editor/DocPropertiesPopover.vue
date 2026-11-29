@@ -20,7 +20,6 @@ const docTypeDraft = ref<NoteType>('note');
 const openDirDraft = ref('');
 const codeWorkspaceDraft = ref('');
 const terminalDirDraft = ref('');
-const pinnedDraft = ref(false);
 const archivedDraft = ref(false);
 const saving = ref(false);
 
@@ -29,7 +28,6 @@ function syncFromMeta(meta: NoteMeta): void {
   openDirDraft.value = meta.openDir ?? '';
   codeWorkspaceDraft.value = meta.codeWorkspace ?? '';
   terminalDirDraft.value = meta.terminalDir ?? '';
-  pinnedDraft.value = meta.pinned;
   archivedDraft.value = meta.archived;
 }
 
@@ -56,7 +54,6 @@ async function handleSave(): Promise<void> {
       openDir: normalizeNullableString(openDirDraft.value),
       codeWorkspace: normalizeNullableString(codeWorkspaceDraft.value),
       terminalDir: normalizeNullableString(terminalDirDraft.value),
-      pinned: pinnedDraft.value,
       archived: archivedDraft.value,
     };
     const updated = await editorTabsStore.updateActiveMeta(patch);
@@ -174,10 +171,6 @@ onUnmounted(() => {
       </label>
 
       <div class="qn-doc-properties-popover__checks">
-        <label class="qn-doc-properties-popover__check">
-          <input v-model="pinnedDraft" type="checkbox" data-testid="doc-prop-pinned-checkbox" />
-          <span>置顶文档 (pinned)</span>
-        </label>
         <label class="qn-doc-properties-popover__check">
           <input v-model="archivedDraft" type="checkbox" data-testid="doc-prop-archived-checkbox" />
           <span>已归档 (archived)</span>

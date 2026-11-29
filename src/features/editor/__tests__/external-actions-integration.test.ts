@@ -402,14 +402,17 @@ describe('external-actions-integration', () => {
     expect(externalActions.feedback?.message).toBe('已固定到常用文件');
     expect(refreshSpy).toHaveBeenCalledTimes(1);
 
-    // 2. Non-Markdown DocHeaderBar hides frontmatter/tag controls and renders external controls
+    // 2. External DocHeaderBar renders physical path, checkbox controls, and no legacy external badge
     const appPinned = createSSRApp(DocHeaderBar);
     appPinned.use(pinia);
     const htmlPinned = await renderToString(appPinned);
     expect(htmlPinned).toContain('/etc/nginx/nginx.conf');
-    expect(htmlPinned).toContain('data-testid="doc-header-external-badge"');
-    expect(htmlPinned).toContain('data-testid="doc-header-pin-external-btn"');
-    expect(htmlPinned).toContain('取消固定');
+    expect(htmlPinned).not.toContain('data-testid="doc-header-external-badge"');
+    expect(htmlPinned).toContain('data-testid="doc-header-pin-external-checkbox"');
+    expect(htmlPinned).toContain('data-testid="doc-header-bookmark-dir-checkbox"');
+    expect(htmlPinned).toContain('data-testid="doc-header-siblings-btn"');
+    expect(htmlPinned).toContain('固定书签');
+    expect(htmlPinned).toContain('固定目录');
     expect(htmlPinned).toContain('data-testid="doc-header-external-btn"');
     expect(htmlPinned).not.toContain('data-testid="doc-header-title-input"');
     expect(htmlPinned).not.toContain('data-testid="doc-header-title-readonly"');

@@ -313,6 +313,156 @@ export function deriveTabKind(
   return tab.relPath ? 'vault' : 'external';
 }
 
+export interface TabDisplayLabel {
+  title: string;
+  suffix: string | null;
+}
+
+export type TabDisplayLabelInput = Pick<EditorTab, 'key' | 'doc' | 'relPath' | 'absPath'> & {
+  cachedTitle?: string | null;
+};
+
+function extractParentDirSegments(rawPath: string | null | undefined): string[] {
+  if (!rawPath) {
+    return [];
+  }
+  const normalized = rawPath.replace(/\\/g, '/').replace(/\/+$/, '');
+  const lastSlash = normalized.lastIndexOf('/');
+  if (lastSlash <= 0) {
+    return [];
+  }
+  const dirPart = normalized.slice(0, lastSlash);
+  return dirPart.split('/').filter((seg) => seg.length > 0);
+}
+
+function buildSuffixForDepth(segments: readonly string[], depth: number): string {
+  if (segments.length === 0) {
+    return '/';
+  }
+  if (depth >= segments.length) {
+    return segments.join('/');
+  }
+  return segments.slice(segments.length - depth).join('/');
+}
+
+/**
+ * 为同名标签计算消歧显示（VS Code 风格：主标题 + 浅色父目录后缀）：
+ * - 外部与内部文档同标题：内部保持原标题，外部追加最近父目录后缀。
+ * - 多个外部文件同标题：全部追加父目录后缀，若仍冲突则对冲突项逐级向上追加祖先目录直至唯一。
+ */
+export function resolveTabDisplayLabels(
+  tabs: readonly TabDisplayLabelInput[],
+): Map<string, TabDisplayLabel> {
+  const result = new Map<string, TabDisplayLabel>();
+  const groups = new Map<
+    string,
+    Array<{
+      key: string;
+      title: string;
+      isExternal: boolean;
+      segments: string[];
+    }>
+  >();
+
+  for (const tab of tabs) {
+    const title = deriveTabTitle(tab);
+    const entry = {
+      key: tab.key,
+      title,
+      isExternal: deriveTabKind(tab) === 'external',
+      segments: extractParentDirSegments(tab.absPath),
+    };
+    const bucket = groups.get(title);
+    if (bucket) {
+      bucket.push(entry);
+    } else {
+      groups.set(title, [entry]);
+    }
+  }
+
+  for (const group of groups.values()) {
+    if (group.length <= 1) {
+      const only = group[0];
+      if (only) {
+        result.set(only.key, { title: only.title, suffix: null });
+      }
+      continue;
+    }
+
+    const externalEntries = group.filter((item) => item.isExternal);
+    for (const item of group) {
+      if (!item.isExternal) {
+        result.set(item.key, { title: item.title, suffix: null });
+      }
+    }
+
+    if (externalEntries.length === 0) {
+      continue;
+    }
+
+    if (externalEntries.length === 1) {
+      const onlyExternal = externalEntries[0];
+      if (onlyExternal) {
+        result.set(onlyExternal.key, {
+          title: onlyExternal.title,
+          suffix: buildSuffixForDepth(onlyExternal.segments, 1),
+        });
+      }
+      continue;
+    }
+
+    const depths = new Map<string, number>();
+    for (const item of externalEntries) {
+      depths.set(item.key, 1);
+    }
+
+    // 最多扩展到最深路径段数，保证循环严格收敛
+    const maxDepth = externalEntries.reduce((max, item) => Math.max(max, item.segments.length), 1);
+
+    for (let step = 0; step < maxDepth; step += 1) {
+      const suffixBuckets = new Map<string, typeof externalEntries>();
+      for (const item of externalEntries) {
+        const depth = depths.get(item.key) ?? 1;
+        const suffix = buildSuffixForDepth(item.segments, depth);
+        const list = suffixBuckets.get(suffix);
+        if (list) {
+          list.push(item);
+        } else {
+          suffixBuckets.set(suffix, [item]);
+        }
+      }
+
+      let expandedAny = false;
+      for (const collided of suffixBuckets.values()) {
+        if (collided.length <= 1) {
+          continue;
+        }
+        for (const item of collided) {
+          const currentDepth = depths.get(item.key) ?? 1;
+          if (currentDepth < item.segments.length) {
+            depths.set(item.key, currentDepth + 1);
+            expandedAny = true;
+          }
+        }
+      }
+
+      if (!expandedAny) {
+        break;
+      }
+    }
+
+    for (const item of externalEntries) {
+      const depth = depths.get(item.key) ?? 1;
+      result.set(item.key, {
+        title: item.title,
+        suffix: buildSuffixForDepth(item.segments, depth),
+      });
+    }
+  }
+
+  return result;
+}
+
 export function toDocTabStub(tab: EditorTab): DocTabStub {
   return createDocTabStub({
     tabKey: tab.key,

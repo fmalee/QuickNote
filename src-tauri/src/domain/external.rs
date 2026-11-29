@@ -145,19 +145,18 @@ fn resolve_terminal_dir(ctx: &ExternalResolveContext) -> Option<String> {
             .or_else(|| workspace_terminal_dir(ctx.recent_workspace.as_ref()));
     }
 
+    if !ctx.is_library_doc {
+        if let Some(parent) = non_empty(ctx.file_parent_dir.as_deref()) {
+            return Some(parent);
+        }
+    }
+
     ctx.doc
         .as_ref()
         .and_then(|d| {
             non_empty(d.terminal_dir.as_deref()).or_else(|| non_empty(d.open_dir.as_deref()))
         })
         .or_else(|| workspace_terminal_dir(ctx.workspace.as_ref()))
-        .or_else(|| {
-            if !ctx.is_library_doc {
-                non_empty(ctx.file_parent_dir.as_deref())
-            } else {
-                None
-            }
-        })
 }
 
 fn resolve_editor_dir(ctx: &ExternalResolveContext) -> Option<String> {

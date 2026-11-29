@@ -445,11 +445,45 @@ function handleKeydown(event: KeyboardEvent): void {
           {{ store.openError }}
         </div>
         <div
-          v-else-if="store.openGroups.length === 0"
+          v-else-if="
+            store.isOpenFlatSearch
+              ? store.openFlatItems.length === 0
+              : store.openGroups.length === 0
+          "
           class="qn-quickbar__open-empty"
           data-testid="quickbar-open-empty"
         >
           {{ store.openLoading ? '正在检索…' : '暂无匹配项，可输入关键字或 /、~/ 绝对路径' }}
+        </div>
+        <div
+          v-else-if="store.isOpenFlatSearch"
+          class="qn-quickbar__open-group"
+          data-testid="quickbar-open-flat-list"
+        >
+          <button
+            v-for="(item, itemIdx) in store.openFlatItems"
+            :key="item.id"
+            type="button"
+            :disabled="item.disabled"
+            :class="[
+              'qn-quickbar__open-item',
+              {
+                'qn-quickbar__open-item--active':
+                  store.openSelectedIndex === (item.rawIndex ?? itemIdx),
+              },
+            ]"
+            :data-testid="`quickbar-open-item-${item.group}-${itemIdx}`"
+            @mouseenter="store.openSelectedIndex = item.rawIndex ?? itemIdx"
+            @click="store.selectOpenItem(item, $event.metaKey ? 'newTab' : 'open')"
+          >
+            <div class="qn-quickbar__open-item-main">
+              <span class="qn-quickbar__open-item-title">{{ item.title }}</span>
+              <span class="qn-quickbar__open-item-sub">{{ item.subtitle }}</span>
+            </div>
+            <QnBadge :tone="getOpenBadgeTone(item.group)">
+              {{ item.badgeLabel }}
+            </QnBadge>
+          </button>
         </div>
         <template v-else>
           <section

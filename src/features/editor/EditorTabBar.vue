@@ -5,7 +5,7 @@ import { QnBadge, QnContextMenu, type ContextMenuEntry } from '@/components';
 import { useNotesStore } from '@/features/notes';
 import { useSettingsStore } from '@/features/settings';
 import { actionRegistry } from '@/lib/actions';
-import { deriveTabTitle, isUntitledTab } from './core/tabModel';
+import { deriveTabTitle, resolveTabDisplayLabels, type TabDisplayLabel } from './core/tabModel';
 import { type EditorTab, useEditorTabsStore } from './store';
 import {
   buildExternalContextMenuItems,
@@ -282,33 +282,15 @@ function handleTabPointerDown(event: PointerEvent, tab: EditorTab): void {
   }
 }
 
-function getTabTitle(tab: EditorTab): string {
-  return deriveTabTitle(tab);
+const tabDisplayLabels = computed(() => resolveTabDisplayLabels(tabsStore.tabs));
+
+function getTabDisplayLabel(tab: EditorTab): TabDisplayLabel {
+  return tabDisplayLabels.value.get(tab.key) ?? { title: deriveTabTitle(tab), suffix: null };
 }
 
-function isExternalTab(tab: EditorTab): boolean {
-  if (isUntitledTab(tab)) {
-    return false;
-  }
-  if (tab.doc) {
-    return !tab.doc.isLibrary;
-  }
-  return tab.relPath === null;
-}
-
-async function handleTogglePinExternalTab(tab: EditorTab): Promise<void> {
-  const states =
-    tab.absPath &&
-    tab.absPath === externalActions.resolvedAbsPath &&
-    externalActions.states.length > 0
-      ? externalActions.states
-      : await externalActions.resolveForTarget({
-          absPath: tab.absPath || null,
-        });
-  await externalActions.executeAction('external.pin', {
-    overrideStates: states,
-    pinned: tab.doc?.meta.pinned,
-  });
+function getTabAriaTitle(tab: EditorTab): string {
+  const label = getTabDisplayLabel(tab);
+  return label.suffix ? `${label.title} (${label.suffix})` : label.title;
 }
 
 function handleKeydown(event: KeyboardEvent): void {
@@ -384,6 +366,7 @@ onUnmounted(() => {
             'qn-tabbar__item--active': tab.key === tabsStore.activeKey,
             'qn-tabbar__item--preview': tab.isPreview,
             'qn-tabbar__item--missing': tab.isMissing || tab.conflictState?.kind === 'deleted',
+            'qn-tabbar__item--disambiguated': Boolean(getTabDisplayLabel(tab).suffix),
             'qn-tabbar__item--dragging': draggingKey === tab.key,
             'qn-tabbar__item--drop-before':
               dropTarget?.key === tab.key && dropTarget.position === 'before',
@@ -398,26 +381,14 @@ onUnmounted(() => {
         @mousedown.middle.prevent="tabsStore.closeTab(tab.key)"
         @contextmenu.prevent="openTabContextMenu($event, tab)"
       >
-        <span class="qn-tabbar__title">{{ getTabTitle(tab) }}</span>
-        <QnBadge
-          v-if="isExternalTab(tab)"
-          tone="accent"
-          size="sm"
-          data-testid="editor-tab-external-badge"
+        <span class="qn-tabbar__title">{{ getTabDisplayLabel(tab).title }}</span>
+        <span
+          v-if="getTabDisplayLabel(tab).suffix"
+          class="qn-tabbar__suffix"
+          data-testid="editor-tab-disambiguation-suffix"
         >
-          外部
-        </QnBadge>
-        <button
-          v-if="isExternalTab(tab)"
-          type="button"
-          class="qn-tabbar__pin-btn"
-          :title="tab.doc?.meta.pinned ? '取消固定常用文件' : '固定到常用文件'"
-          :aria-label="tab.doc?.meta.pinned ? '取消固定常用文件' : '固定到常用文件'"
-          :data-testid="`editor-tab-pin-${tab.absPath}`"
-          @click.stop="handleTogglePinExternalTab(tab)"
-        >
-          📌
-        </button>
+          {{ getTabDisplayLabel(tab).suffix }}
+        </span>
         <QnBadge v-if="tab.isMissing" tone="danger">失联</QnBadge>
         <QnBadge v-else-if="tab.conflictState?.kind === 'deleted'" tone="danger">已删除</QnBadge>
         <QnBadge v-else-if="tab.conflictState?.kind === 'modified'" tone="warning">冲突</QnBadge>
@@ -426,7 +397,7 @@ onUnmounted(() => {
           v-if="settingsStore.showTabCloseButton"
           type="button"
           class="qn-tabbar__close"
-          :aria-label="`关闭 ${getTabTitle(tab)}`"
+          :aria-label="`关闭 ${getTabAriaTitle(tab)}`"
           :data-testid="`editor-tab-close-${tab.relPath ?? tab.absPath}`"
           @click.stop="tabsStore.closeTab(tab.key)"
         >
@@ -528,6 +499,10 @@ onUnmounted(() => {
   color: var(--qn-danger);
 }
 
+.qn-tabbar__item--disambiguated {
+  max-width: 260px;
+}
+
 .qn-tabbar__item--dragging {
   opacity: 0.6;
 }
@@ -546,31 +521,28 @@ onUnmounted(() => {
   white-space: nowrap;
 }
 
+.qn-tabbar__item--disambiguated .qn-tabbar__title {
+  flex-shrink: 0;
+  max-width: 148px;
+}
+
+.qn-tabbar__suffix {
+  min-width: 0;
+  flex-shrink: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--qn-text-muted);
+  font-size: 0.9em;
+  opacity: 0.85;
+}
+
 .qn-tabbar__dirty {
   width: 6px;
   height: 6px;
   border-radius: 50%;
   background-color: var(--qn-accent);
   flex-shrink: 0;
-}
-
-.qn-tabbar__pin-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  padding: 0 2px;
-  border: none;
-  border-radius: var(--qn-radius-sm);
-  background: transparent;
-  color: var(--qn-text-muted);
-  font-size: var(--qn-text-xs);
-  line-height: 1;
-  cursor: pointer;
-}
-
-.qn-tabbar__pin-btn:hover {
-  background-color: var(--qn-bg-active);
-  color: var(--qn-text-primary);
 }
 
 .qn-tabbar__close {

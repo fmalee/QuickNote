@@ -33,7 +33,48 @@ fn resolve_external_file_display_title(path: &Path, fallback: &str) -> String {
         .to_string()
 }
 
-/// Searches indexed notes using FTS5 mixed tokenization and title/path substring boosting (`C5.3`),
+fn compute_filename_priority_boost(
+    raw_lower: &str,
+    file_name: &str,
+    title: &str,
+    path_text: &str,
+) -> f64 {
+    if raw_lower.is_empty() {
+        return 0.0;
+    }
+    let name_lower = file_name.to_lowercase();
+    let stem_lower = Path::new(file_name)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or(file_name)
+        .to_lowercase();
+    let title_lower = title.to_lowercase();
+    let path_lower = path_text.to_lowercase();
+
+    let mut boost = 0.0;
+    if name_lower == raw_lower || stem_lower == raw_lower {
+        boost += 500.0;
+    } else if name_lower.starts_with(raw_lower) {
+        boost += 300.0;
+    } else if name_lower.contains(raw_lower) {
+        boost += 200.0;
+    }
+
+    if title_lower == raw_lower {
+        boost += 450.0;
+    } else if title_lower.starts_with(raw_lower) {
+        boost += 250.0;
+    } else if title_lower.contains(raw_lower) {
+        boost += 150.0;
+    }
+
+    if path_lower.contains(raw_lower) {
+        boost += 40.0;
+    }
+    boost
+}
+
+/// Searches indexed notes using FTS5 mixed tokenization and filename/title priority boosting (`C5.3`),
 /// merged with pinned external files from `pinned-files.json`.
 pub fn search_notes_and_files(
     pm: &PersistenceManager,
@@ -50,13 +91,23 @@ pub fn search_notes_and_files(
         if !path_obj.is_file() {
             continue;
         }
+        let file_name = path_obj
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or(&pinned_path);
         let title = resolve_external_file_display_title(path_obj, &pinned_path);
         if !raw_lower.is_empty()
+            && !file_name.to_lowercase().contains(&raw_lower)
             && !title.to_lowercase().contains(&raw_lower)
             && !pinned_path.to_lowercase().contains(&raw_lower)
         {
             continue;
         }
+        let score = if raw_lower.is_empty() {
+            1000.0
+        } else {
+            compute_filename_priority_boost(&raw_lower, file_name, &title, &pinned_path) + 5.0
+        };
         items.push(SearchResultItem {
             kind: SearchItemKind::File,
             key: format!("abs:{pinned_path}"),
@@ -64,7 +115,7 @@ pub fn search_notes_and_files(
             subtitle: format!("[已固定] {pinned_path}"),
             rel_path: None,
             abs_path: pinned_path,
-            score: 1000.0,
+            score,
             source: SearchSource::Recent,
         });
     }
@@ -75,13 +126,12 @@ pub fn search_notes_and_files(
         fts_truncated = hits.len() > limit;
 
         for hit in hits.into_iter().take(limit) {
-            let mut score = -hit.rank;
-            if hit.title.to_lowercase().contains(&raw_lower) {
-                score += 50.0;
-            }
-            if hit.rel_path.to_lowercase().contains(&raw_lower) {
-                score += 20.0;
-            }
+            let file_name = Path::new(&hit.rel_path)
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or(&hit.rel_path);
+            let score = -hit.rank
+                + compute_filename_priority_boost(&raw_lower, file_name, &hit.title, &hit.rel_path);
             let abs_path = root.join(&hit.rel_path).to_string_lossy().to_string();
             items.push(SearchResultItem {
                 kind: SearchItemKind::Note,

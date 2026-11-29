@@ -6,6 +6,7 @@ import { createRenderer, nextTick, ssrContextKey } from 'vue';
 import { compileScript, compileTemplate, parse } from 'vue/compiler-sfc';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { NoteDoc, NoteMeta, UiState } from '@/bindings/types';
+import { resolveTabDisplayLabels } from '../core/tabModel';
 
 const {
   mockNoteRead,
@@ -548,5 +549,87 @@ describe('tabbar-and-focus-guard (M3-qa)', () => {
     expect(store.tabs.map((t) => t.key)).toEqual(['b', 'c', 'a']);
 
     store.dispose();
+  });
+
+  it('disambiguates duplicate tab titles with VS Code style parent directory suffixes', () => {
+    const internalDoc = makeDoc({
+      key: 'note-settings',
+      relPath: 'settings.yaml.md',
+      absPath: '/vault/settings.yaml.md',
+      isLibrary: true,
+      isInbox: false,
+      meta: {
+        id: 'note-settings',
+        title: 'settings.yaml',
+        docType: 'note',
+        tags: [],
+        openDir: null,
+        codeWorkspace: null,
+        terminalDir: null,
+        created: null,
+        pinned: false,
+        archived: false,
+        metaError: null,
+      },
+    });
+    const extA = makeDoc({
+      key: 'path:/Users/Joey/Library/Application Support/com.joey.quicknote/settings.yaml',
+      relPath: null,
+      absPath: '/Users/Joey/Library/Application Support/com.joey.quicknote/settings.yaml',
+      isLibrary: false,
+      isInbox: false,
+      meta: { ...internalDoc.meta, id: null, title: 'settings.yaml' },
+    });
+    const extB = makeDoc({
+      key: 'path:/Users/Joey/Backup/com.joey.quicknote/settings.yaml',
+      relPath: null,
+      absPath: '/Users/Joey/Backup/com.joey.quicknote/settings.yaml',
+      isLibrary: false,
+      isInbox: false,
+      meta: { ...internalDoc.meta, id: null, title: 'settings.yaml' },
+    });
+    const extC = makeDoc({
+      key: 'path:/etc/nginx/settings.yaml',
+      relPath: null,
+      absPath: '/etc/nginx/settings.yaml',
+      isLibrary: false,
+      isInbox: false,
+      meta: { ...internalDoc.meta, id: null, title: 'settings.yaml' },
+    });
+
+    // 1. 内部 vs 单个外部同名：内部保持无后缀，外部追加父目录
+    const mixedLabels = resolveTabDisplayLabels([
+      {
+        key: internalDoc.key,
+        doc: internalDoc,
+        relPath: internalDoc.relPath,
+        absPath: internalDoc.absPath,
+      },
+      { key: extA.key, doc: extA, relPath: null, absPath: extA.absPath },
+    ]);
+    expect(mixedLabels.get(internalDoc.key)).toEqual({ title: 'settings.yaml', suffix: null });
+    expect(mixedLabels.get(extA.key)).toEqual({
+      title: 'settings.yaml',
+      suffix: 'com.joey.quicknote',
+    });
+
+    // 2. 多个外部同名：不同父目录取 1 级，同父目录逐级扩展上级目录直至唯一
+    const multiExtLabels = resolveTabDisplayLabels([
+      { key: extA.key, doc: extA, relPath: null, absPath: extA.absPath },
+      { key: extB.key, doc: extB, relPath: null, absPath: extB.absPath },
+      { key: extC.key, doc: extC, relPath: null, absPath: extC.absPath },
+    ]);
+    expect(multiExtLabels.get(extA.key)).toEqual({
+      title: 'settings.yaml',
+      suffix: 'Application Support/com.joey.quicknote',
+    });
+    expect(multiExtLabels.get(extB.key)).toEqual({
+      title: 'settings.yaml',
+      suffix: 'Backup/com.joey.quicknote',
+    });
+    expect(multiExtLabels.get(extC.key)).toEqual({
+      title: 'settings.yaml',
+      suffix: 'nginx',
+    });
   });
 });

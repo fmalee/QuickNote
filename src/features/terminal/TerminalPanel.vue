@@ -4,6 +4,7 @@ import { FitAddon } from '@xterm/addon-fit';
 import { Terminal } from '@xterm/xterm';
 import '@xterm/xterm/css/xterm.css';
 import { QnBanner, QnButton } from '@/components';
+import { useEditorTabsStore } from '@/features/editor';
 import { useSettingsStore } from '@/features/settings';
 import { handleTerminalCustomKeyEvent, useTerminalStore } from './store';
 import { buildTerminalTheme, observeTerminalThemeChange, resolveTerminalFontFamily } from './theme';
@@ -23,6 +24,7 @@ interface MountedXtermInstance {
 const RESIZE_DEBOUNCE_MS = 50;
 
 const terminalStore = useTerminalStore();
+const editorTabsStore = useEditorTabsStore();
 const settingsStore = useSettingsStore();
 
 const containerElements = new Map<string, HTMLElement>();
@@ -257,6 +259,20 @@ watch(
       launchContext.value.cwd
     ) {
       await terminalStore.spawnForCurrentContext();
+    }
+  },
+);
+
+watch(
+  () =>
+    [
+      terminalStore.isPanelVisible,
+      editorTabsStore.activeDoc?.absPath ?? null,
+      editorTabsStore.activeDoc?.isLibrary ?? true,
+    ] as const,
+  ([visible, absPath, isLibrary]) => {
+    if (visible && absPath && !isLibrary && terminalStore.hasAnySession) {
+      void terminalStore.syncCwdForExternalDocIfIdle();
     }
   },
 );

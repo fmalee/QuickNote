@@ -467,7 +467,7 @@ export const DEFAULT_ACTION_CATALOG: readonly ActionDef[] = [
     id: 'panel.toggle.terminal',
     title: '终端面板',
     category: 'panel',
-    defaultKeys: 'ctrl+cmd+t',
+    defaultKeys: 'ctrl+`',
     scope: 'main-window',
     menuGroup: 'view',
     run: noopAction,

@@ -215,9 +215,9 @@ describe('quick-open-engine (M3-03 / v5 Refactor)', () => {
     await Promise.resolve();
 
     expect(engine.items.value.map((i) => `${i.source}:${i.absPath}`)).toEqual([
-      'library:/vault/nginx.md',
       'file_bookmark:/etc/nginx/nginx.conf',
       'dir_bookmark:/usr/local/etc/nginx',
+      'library:/vault/nginx.md',
     ]);
 
     // Now stale response from query 1 arrives late
@@ -240,9 +240,9 @@ describe('quick-open-engine (M3-03 / v5 Refactor)', () => {
 
     // Stale response must NOT overwrite current results
     expect(engine.items.value.map((i) => i.absPath)).toEqual([
-      '/vault/nginx.md',
       '/etc/nginx/nginx.conf',
       '/usr/local/etc/nginx',
+      '/vault/nginx.md',
     ]);
 
     engine.dispose();
@@ -786,6 +786,65 @@ describe('quick-open-engine (M3-03 / v5 Refactor)', () => {
     const noRegress = await engine.handleTabComplete();
     expect(noRegress).toBe(false);
     expect(engine.query.value).toBe('/usr/xyz');
+
+    engine.dispose();
+  });
+
+  it('ranks filename matches ahead of body-only matches across vault notes and external bookmarks', async () => {
+    mockSettingsGet.mockResolvedValueOnce(
+      makeSettingsSnapshot([
+        {
+          path: '/Users/Joey/Library/Application Support/com.joey.quicknote/settings.yaml',
+          kind: 'file',
+          alias: null,
+          pinned: true,
+          lastOpenedAt: 100,
+        },
+        {
+          path: '/Users/Joey/Projects/settings',
+          kind: 'directory',
+          alias: null,
+          pinned: false,
+          lastOpenedAt: 90,
+        },
+      ]),
+    );
+
+    mockSearchNotesAndFiles.mockResolvedValueOnce(
+      makeSearchResponse(1, [
+        {
+          kind: 'note',
+          key: 'body-hit',
+          title: '运维手册',
+          subtitle: 'ops/guide.md',
+          relPath: 'ops/guide.md',
+          absPath: '/vault/ops/guide.md',
+          score: 800,
+          source: 'library',
+        },
+        {
+          kind: 'note',
+          key: 'name-contains',
+          title: '配置说明',
+          subtitle: 'my-settings-doc.md',
+          relPath: 'my-settings-doc.md',
+          absPath: '/vault/my-settings-doc.md',
+          score: 120,
+          source: 'library',
+        },
+      ]),
+    );
+
+    const engine = useQuickOpen();
+    engine.setQuery('settings', true);
+    await engine.waitForPendingSearch();
+
+    expect(engine.items.value.map((item) => item.absPath)).toEqual([
+      '/Users/Joey/Library/Application Support/com.joey.quicknote/settings.yaml',
+      '/Users/Joey/Projects/settings',
+      '/vault/my-settings-doc.md',
+      '/vault/ops/guide.md',
+    ]);
 
     engine.dispose();
   });

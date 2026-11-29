@@ -270,6 +270,13 @@ export const useQuickBarStore = defineStore('quickbar', () => {
     quickOpen.items.value.map((item, idx) => mapQuickOpenResultToQuickBarItem(item, idx)),
   );
 
+  const isOpenFlatSearch = computed<boolean>(
+    () =>
+      activeOpenDirectoryScope.value === null &&
+      quickOpen.parsedQuery.value.mode === 'all' &&
+      openQuery.value.trim().length > 0,
+  );
+
   const openGroups = computed<QuickBarOpenGroup[]>(() => {
     const buckets = new Map<QuickBarOpenGroupId, QuickBarOpenItem[]>();
     for (const item of openFlatItems.value) {
@@ -1003,6 +1010,7 @@ export const useQuickBarStore = defineStore('quickbar', () => {
     openError,
     openGroups,
     openFlatItems,
+    isOpenFlatSearch,
     openSelectedIndex,
     openDirectoryStack,
     activeOpenDirectoryScope,

@@ -408,13 +408,13 @@ describe('quickbar-open-mode & external tabs (M3-03)', () => {
     expect(notesStore.pinnedExternalFiles).toHaveLength(1);
     expect(notesStore.pinnedExternalFiles[0]?.absPath).toBe('/etc/nginx/nginx.conf');
 
-    // Render EditorTabBar and verify external badge + pin button
+    // Render EditorTabBar and verify legacy external badge & pin button are removed
     const tabBarApp = createSSRApp(EditorTabBar);
     tabBarApp.use(pinia);
     const tabBarHtml = await renderToString(tabBarApp);
-    expect(tabBarHtml).toContain('editor-tab-external-badge');
-    expect(tabBarHtml).toContain('外部');
-    expect(tabBarHtml).toContain('editor-tab-pin-/etc/nginx/nginx.conf');
+    expect(tabBarHtml).toContain('nginx.conf');
+    expect(tabBarHtml).not.toContain('editor-tab-external-badge');
+    expect(tabBarHtml).not.toContain('editor-tab-pin-/etc/nginx/nginx.conf');
 
     // Render NotesSidebar and verify pinned external files section
     const sidebarApp = createSSRApp(NotesSidebar);

@@ -320,7 +320,8 @@ export const useTerminalStore = defineStore('terminal', () => {
       errorMessage.value = null;
       recycledNotice.value = null;
       await selectSession(existing.sessionId);
-      return existing;
+      await syncCwdForExternalDocIfIdle();
+      return sessions.value[existing.sessionId] ?? existing;
     }
 
     const spawnTarget = normalizeNonEmpty(context.activeDocPath) ?? normalizeNonEmpty(context.cwd);
@@ -439,6 +440,7 @@ export const useTerminalStore = defineStore('terminal', () => {
       };
     }
     await setTerminalVisibility({ sessionId: targetId, visible: true }).catch(() => {});
+    await syncCwdForExternalDocIfIdle();
   }
 
   async function resumePausedOutput(sessionId: string): Promise<void> {
@@ -564,10 +566,51 @@ export const useTerminalStore = defineStore('terminal', () => {
     }
   }
 
+  async function syncCwdForExternalDocIfIdle(): Promise<boolean> {
+    const editorTabsStore = useEditorTabsStore();
+    const activeDoc = editorTabsStore.activeDoc;
+    if (!activeDoc || activeDoc.isLibrary) {
+      return false;
+    }
+    const docPath = normalizeNonEmpty(activeDoc.absPath);
+    if (!docPath) {
+      return false;
+    }
+    const targetDir = extractParentDir(docPath);
+    if (!targetDir) {
+      return false;
+    }
+    const sid = activeSessionId.value;
+    if (!sid) {
+      return false;
+    }
+    const current = sessions.value[sid];
+    if (!current || current.hasActiveForegroundChild || current.cwd === targetDir) {
+      return false;
+    }
+    try {
+      await sendInput(sid, `cd ${quoteShellPath(targetDir)}\n`);
+      sessions.value = {
+        ...sessions.value,
+        [sid]: {
+          ...current,
+          cwd: targetDir,
+        },
+      };
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   async function openCurrentCwdInExternalTerminal(): Promise<boolean> {
+    const editorTabsStore = useEditorTabsStore();
+    const activeDoc = editorTabsStore.activeDoc;
+    const launchCwd = normalizeNonEmpty(getCurrentLaunchContext().cwd);
     const targetDir =
-      normalizeNonEmpty(activeSession.value?.cwd) ??
-      normalizeNonEmpty(getCurrentLaunchContext().cwd);
+      activeDoc && !activeDoc.isLibrary && launchCwd
+        ? launchCwd
+        : (normalizeNonEmpty(activeSession.value?.cwd) ?? launchCwd);
     if (!targetDir) {
       errorMessage.value = '未解析到可用目录，请先在设置中配置工作区或为文档配置 open_dir';
       return false;
@@ -616,6 +659,7 @@ export const useTerminalStore = defineStore('terminal', () => {
     spawnOrFocusContext,
     spawnForCurrentContext,
     switchToCurrentDocDir,
+    syncCwdForExternalDocIfIdle,
     selectSession,
     syncPanelVisibility,
     resumePausedOutput,
@@ -642,6 +686,7 @@ export type TerminalKeyAction =
 export interface TerminalKeyEventLike {
   type: string;
   key: string;
+  code?: string;
   keyCode?: number;
   isComposing?: boolean;
   metaKey: boolean;
@@ -659,6 +704,17 @@ export function evaluateTerminalKeyEvent(
   }
 
   const key = event.key.toLowerCase();
+
+  // ⌃`（Control + Backquote）：切换内嵌终端面板，放行给外层 actionRegistry
+  if (
+    event.ctrlKey &&
+    !event.metaKey &&
+    !event.altKey &&
+    !event.shiftKey &&
+    (event.code === 'Backquote' || key === '`')
+  ) {
+    return 'pass_to_outer_actions';
+  }
 
   // ⌥⌘C：显式吞掉，严禁穿透触发编辑器 editor.codeBlock，也不发给 PTY
   if (event.altKey && event.metaKey && !event.ctrlKey && key === 'c') {

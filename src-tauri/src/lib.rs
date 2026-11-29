@@ -307,7 +307,7 @@ fn build_app_menu(app: &AppHandle) -> Result<BuiltAppMenu, tauri::Error> {
         )
         .item(
             &MenuItemBuilder::with_id("panel.toggle.terminal", "终端面板")
-                .accelerator("Ctrl+CmdOrCtrl+T")
+                .accelerator("Ctrl+`")
                 .build(app)?,
         )
         .separator()

@@ -79,6 +79,86 @@ export function getPathBaseName(rawPath: string): string {
   return idx >= 0 ? normalized.slice(idx + 1) : normalized;
 }
 
+function stripFileExtension(fileName: string): string {
+  const dotIdx = fileName.lastIndexOf('.');
+  if (dotIdx <= 0) {
+    return fileName;
+  }
+  return fileName.slice(0, dotIdx);
+}
+
+/**
+ * 为默认混合模式下的候选项计算“文件名匹配优先”的统一相关度分值：
+ * 1. 文件名 / 别名精确匹配（含去扩展名）> 标题精确匹配
+ * 2. 文件名 / 别名前缀匹配 > 标题前缀匹配
+ * 3. 文件名 / 别名包含匹配 > 标题包含匹配
+ * 4. 仅路径包含匹配
+ * 5. 仅正文 FTS 命中
+ */
+export function scoreQuickOpenFilenamePriority(
+  item: Pick<
+    QuickOpenResultItem,
+    'title' | 'subtitle' | 'absPath' | 'relPath' | 'pinned' | 'score'
+  >,
+  rawQuery: string,
+): number {
+  const lower = rawQuery.trim().toLowerCase();
+  if (!lower) {
+    return item.score;
+  }
+
+  const targetPath = item.relPath || item.absPath || item.subtitle || '';
+  const fileName = targetPath ? getPathBaseName(targetPath).toLowerCase() : '';
+  const fileStem = fileName ? stripFileExtension(fileName) : '';
+  const titleLower = item.title.trim().toLowerCase();
+  const pathLower = (item.absPath || item.relPath || item.subtitle || '').toLowerCase();
+
+  let tierScore = 1000; // 仅正文 FTS 命中
+
+  if (fileName && (fileName === lower || fileStem === lower)) {
+    tierScore = 5100;
+  } else if (titleLower === lower) {
+    tierScore = 5000;
+  } else if (fileName && fileName.startsWith(lower)) {
+    tierScore = 4100;
+  } else if (titleLower.startsWith(lower)) {
+    tierScore = 4000;
+  } else if (fileName && fileName.includes(lower)) {
+    tierScore = 3100;
+  } else if (titleLower.includes(lower)) {
+    tierScore = 3000;
+  } else if (pathLower.includes(lower)) {
+    tierScore = 2000;
+  }
+
+  const pinnedBonus = item.pinned ? 20 : 0;
+  const normalizedBase = Math.max(-50, Math.min(50, item.score / 20));
+  return tierScore + pinnedBonus + normalizedBase;
+}
+
+export function rankMixedQuickOpenItems(
+  items: readonly QuickOpenResultItem[],
+  rawQuery: string,
+): QuickOpenResultItem[] {
+  const trimmed = rawQuery.trim();
+  if (!trimmed) {
+    return [...items];
+  }
+  return items
+    .map((item, idx) => ({
+      item,
+      idx,
+      rankScore: scoreQuickOpenFilenamePriority(item, trimmed),
+    }))
+    .sort((a, b) => {
+      if (b.rankScore !== a.rankScore) {
+        return b.rankScore - a.rankScore;
+      }
+      return a.idx - b.idx;
+    })
+    .map((entry) => entry.item);
+}
+
 export function splitPartialExternalPath(
   raw: string,
 ): { parentDir: string; filterQuery: string } | null {
@@ -573,7 +653,7 @@ export function useQuickOpen(options: UseQuickOpenOptions = {}) {
         merged.push(bmItem);
       }
 
-      items.value = merged;
+      items.value = rankMixedQuickOpenItems(merged, parsed.term);
       selectedIndex.value = 0;
     } catch (error) {
       if (reqId === activeRequestId) {
