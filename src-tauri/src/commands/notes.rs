@@ -1,25 +1,27 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use chrono::Utc;
 use tauri::{AppHandle, State};
 
 use crate::application::notes::{
     assets_clean_unused as clean_unused_assets_uc, assets_scan_unused as scan_unused_assets_uc,
-    note_create as create_uc, note_delete as delete_uc, note_read as read_uc,
-    note_rename as rename_uc, note_save_image as save_image_uc, note_update_meta as update_meta_uc,
-    note_write as write_uc, notes_backfill_missing_ids as backfill_ids_uc,
-    notes_get_related as related_uc, notes_get_tree_and_tags as tree_uc, notes_list as list_uc,
-    tags_batch_rename as tag_rename_uc,
+    note_check_disk_state as check_disk_state_uc, note_create as create_uc,
+    note_delete as delete_uc, note_read as read_uc, note_rename as rename_uc,
+    note_save_image as save_image_uc, note_update_meta as update_meta_uc, note_write as write_uc,
+    notes_backfill_missing_ids as backfill_ids_uc, notes_get_related as related_uc,
+    notes_get_tree_and_tags as tree_uc, notes_list as list_uc, tags_batch_rename as tag_rename_uc,
 };
 use crate::application::persistence::PersistenceManager;
 use crate::domain::error::{AppError, ErrorCode};
 use crate::domain::note::{
-    BackfillIdsResult, CleanUnusedAssetsArgs, CleanUnusedAssetsResult, CreateNoteArgs,
-    ExportPdfArgs, NavTreeSnapshot, NoteDoc, NoteSummary, NoteUpdateMetaArgs, NotesFilterArgs,
-    ReadNoteArgs, RelPathArgs, RelatedNoteItem, RenameNoteArgs, SaveImageArgs, SavedImageResult,
-    ScanUnusedAssetsArgs, TagRenameArgs, TagRenameResult, UnusedAssetsScanResult, WriteNoteArgs,
-    WriteResult,
+    BackfillIdsResult, CheckNoteDiskStateArgs, CleanUnusedAssetsArgs, CleanUnusedAssetsResult,
+    CreateNoteArgs, ExportPdfArgs, NavTreeSnapshot, NoteDiskState, NoteDoc, NoteSummary,
+    NoteUpdateMetaArgs, NotesFilterArgs, ReadNoteArgs, RelPathArgs, RelatedNoteItem,
+    RenameNoteArgs, SaveImageArgs, SavedImageResult, ScanUnusedAssetsArgs, TagRenameArgs,
+    TagRenameResult, UnusedAssetsScanResult, WriteNoteArgs, WriteResult,
 };
+use crate::domain::watch::{ClearRecoverySnapshotArgs, RecoverySnapshot, SaveRecoverySnapshotArgs};
 use crate::infra::fs::{expand_tilde, map_io_error};
 use crate::infra::macos::NativeWindowBridge;
 
@@ -46,6 +48,47 @@ pub fn note_read(
     args: ReadNoteArgs,
 ) -> Result<NoteDoc, AppError> {
     read_uc(&pm, args)
+}
+
+#[tauri::command]
+pub fn note_check_disk_state(
+    pm: State<'_, Arc<PersistenceManager>>,
+    args: CheckNoteDiskStateArgs,
+) -> Result<NoteDiskState, AppError> {
+    check_disk_state_uc(&pm, args)
+}
+
+#[tauri::command]
+pub fn recovery_snapshot_save(
+    pm: State<'_, Arc<PersistenceManager>>,
+    args: SaveRecoverySnapshotArgs,
+) -> Result<RecoverySnapshot, AppError> {
+    let snapshot = RecoverySnapshot {
+        tab_key: args.tab_key,
+        abs_path: args.abs_path,
+        rel_path: args.rel_path,
+        title: args.title,
+        dirty_body: args.dirty_body,
+        base_body_hash: args.base_body_hash,
+        updated_at: Utc::now().timestamp_millis(),
+    };
+    pm.save_recovery_snapshot(&snapshot)?;
+    Ok(snapshot)
+}
+
+#[tauri::command]
+pub fn recovery_snapshots_list(
+    pm: State<'_, Arc<PersistenceManager>>,
+) -> Result<Vec<RecoverySnapshot>, AppError> {
+    pm.list_recovery_snapshots()
+}
+
+#[tauri::command]
+pub fn recovery_snapshot_clear(
+    pm: State<'_, Arc<PersistenceManager>>,
+    args: ClearRecoverySnapshotArgs,
+) -> Result<(), AppError> {
+    pm.clear_recovery_snapshot(&args.storage_key)
 }
 
 #[tauri::command]

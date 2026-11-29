@@ -21,7 +21,9 @@ use quicknote_lib::domain::note::{
 };
 use quicknote_lib::domain::settings::SetRootArgs;
 use quicknote_lib::domain::ui_state::CaptureMode;
-use quicknote_lib::domain::watch::{ExternalChangeEvent, ExternalChangeKind, SelfWriteGuard};
+use quicknote_lib::domain::watch::{
+    ExternalChangeEvent, ExternalChangeKind, SelfWriteGuard, SELF_WRITE_SUPPRESS_MS,
+};
 use quicknote_lib::domain::workspace_context::DirectoryWorkspaceConfig;
 use quicknote_lib::infra::sqlite::{get_note_key_by_rel_path, list_directory_workspace_configs};
 use quicknote_lib::infra::vault_watch::VaultWatcher;
@@ -76,17 +78,17 @@ fn self_write_guard_pure_state_machine() {
     let path = "/private/var/tmp/note.md";
     guard.record_write(path, "hash_v1", 1_000);
 
-    // Within 1500ms and same hash -> suppressed.
+    // Within SELF_WRITE_SUPPRESS_MS and same hash -> suppressed.
     assert!(guard.should_suppress_modify(path, "hash_v1", 1_500));
-    assert!(guard.should_suppress_modify(path, "hash_v1", 2_500));
+    assert!(guard.should_suppress_modify(path, "hash_v1", 1_000 + SELF_WRITE_SUPPRESS_MS));
     // Different disk hash within window -> real external modification, not suppressed.
     assert!(!guard.should_suppress_modify(path, "hash_v2", 1_600));
     // Old record was removed when mismatch happened.
     assert!(!guard.should_suppress_modify(path, "hash_v1", 1_700));
 
-    // Past 1500ms window -> expired, no longer suppressed.
+    // Past SELF_WRITE_SUPPRESS_MS window -> expired, no longer suppressed.
     guard.record_write(path, "hash_v1", 1_000);
-    assert!(!guard.should_suppress_modify(path, "hash_v1", 2_501));
+    assert!(!guard.should_suppress_modify(path, "hash_v1", 1_000 + SELF_WRITE_SUPPRESS_MS + 1));
 
     guard.record_write(path, "hash_v3", 5_000);
     guard.clear_path(path);

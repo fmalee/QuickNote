@@ -809,12 +809,6 @@ function createEditorState(tab: EditorTab): EditorState {
         }
       }),
       EditorView.domEventHandlers({
-        compositionend: () => {
-          if (currentTabKey) {
-            editorTabsStore.scheduleAutoSaveIfDirty(currentTabKey);
-          }
-          return false;
-        },
         keydown: (event, targetView) => {
           if (
             event.key === 'Tab' &&
@@ -880,6 +874,40 @@ function createEditorState(tab: EditorTab): EditorState {
   });
 }
 
+function getScrollContainer(): HTMLElement | null {
+  const container = containerRef.value;
+  if (container && typeof container.closest === 'function') {
+    const stage = container.closest('.qn-main-shell__editor-stage');
+    if (stage instanceof HTMLElement) {
+      return stage;
+    }
+  }
+  return view?.scrollDOM ?? null;
+}
+
+function readCurrentScrollTop(): number {
+  const scroller = getScrollContainer();
+  return scroller ? scroller.scrollTop : 0;
+}
+
+function restoreScrollTop(targetScrollTop: number): void {
+  const safeTop = Number.isFinite(targetScrollTop) && targetScrollTop > 0 ? targetScrollTop : 0;
+  const apply = () => {
+    const scroller = getScrollContainer();
+    if (scroller) {
+      scroller.scrollTop = safeTop;
+    }
+  };
+  apply();
+  if (typeof requestAnimationFrame === 'function') {
+    requestAnimationFrame(() => {
+      if (!isUnmounted) {
+        apply();
+      }
+    });
+  }
+}
+
 function saveCurrentViewSnapshot(): void {
   if (!view || !currentTabKey) {
     return;
@@ -892,7 +920,7 @@ function saveCurrentViewSnapshot(): void {
   const head = view.state.selection.main.head;
   const lineObj = view.state.doc.lineAt(head);
   editorTabsStore.updateTabCursorAndScroll(currentTabKey, {
-    scrollTop: view.scrollDOM.scrollTop,
+    scrollTop: readCurrentScrollTop(),
     cursorPos: head,
     cursorLine: lineObj.number,
     cursorCol: head - lineObj.from + 1,
@@ -956,7 +984,7 @@ function switchToTab(tab: EditorTab | null): void {
   try {
     view.setState(nextState);
     reconfigureEditorCompartments();
-    view.scrollDOM.scrollTop = tab.scrollTop;
+    restoreScrollTop(tab.scrollTop);
     const head = nextState.selection.main.head;
     const lineObj = nextState.doc.lineAt(head);
     editorTabsStore.updateTabCursorAndScroll(tab.key, {
@@ -981,14 +1009,18 @@ function handleWindowBlur(): void {
   if (currentTabKey) {
     saveCurrentViewSnapshot();
   }
-  void editorTabsStore.flushAllDirtyTabs();
+  void editorTabsStore.flushSessionState();
+}
+
+function handleWindowFocus(): void {
+  void editorTabsStore.checkOpenTabsDiskState();
 }
 
 function handlePageHideOrUnload(): void {
   if (currentTabKey) {
     saveCurrentViewSnapshot();
   }
-  void editorTabsStore.flushAllDirtyTabs();
+  void editorTabsStore.flushSessionState();
 }
 
 function handleBeforeUnload(): void {
@@ -1003,7 +1035,9 @@ function handleVisibilityChange(): void {
     if (currentTabKey) {
       saveCurrentViewSnapshot();
     }
-    void editorTabsStore.flushAllDirtyTabs();
+    void editorTabsStore.flushSessionState();
+  } else if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+    void editorTabsStore.checkOpenTabsDiskState();
   }
 }
 
@@ -1134,7 +1168,7 @@ watch(
     ) {
       return;
     }
-    const savedScrollTop = currentTabKey === tab.key ? view.scrollDOM.scrollTop : tab.scrollTop;
+    const savedScrollTop = currentTabKey === tab.key ? readCurrentScrollTop() : tab.scrollTop;
     const nextState = createEditorState(tab);
     editorTabsStore.setPooledEditorState(tab.key, nextState, tab.syncSeq);
     currentTabKey = tab.key;
@@ -1143,7 +1177,7 @@ watch(
     try {
       view.setState(nextState);
       reconfigureEditorCompartments();
-      view.scrollDOM.scrollTop = savedScrollTop;
+      restoreScrollTop(savedScrollTop);
       updateStatusAndDiagnostics(tab, nextState.doc.toString());
     } finally {
       suppressUpdate = false;
@@ -1196,7 +1230,7 @@ onMounted(() => {
       parent: containerRef.value,
     });
     if (canMountInitial) {
-      view.scrollDOM.scrollTop = initialTab.scrollTop;
+      restoreScrollTop(initialTab.scrollTop);
       updateStatusAndDiagnostics(initialTab, initialState.doc.toString());
       applyScrollTarget(editorTabsStore.scrollTarget);
     }
@@ -1222,6 +1256,7 @@ onMounted(() => {
   );
   if (typeof window !== 'undefined') {
     window.addEventListener('blur', handleWindowBlur);
+    window.addEventListener('focus', handleWindowFocus);
     window.addEventListener('pagehide', handlePageHideOrUnload);
     window.addEventListener('beforeunload', handleBeforeUnload);
     window.addEventListener('keydown', handleKeyDown);
@@ -1246,6 +1281,9 @@ onMounted(() => {
 });
 
 onUnmounted(() => {
+  if (currentTabKey) {
+    saveCurrentViewSnapshot();
+  }
   isUnmounted = true;
   if (diagnosticsTimer !== null) {
     clearTimeout(diagnosticsTimer);
@@ -1261,6 +1299,7 @@ onUnmounted(() => {
   }
   if (typeof window !== 'undefined') {
     window.removeEventListener('blur', handleWindowBlur);
+    window.removeEventListener('focus', handleWindowFocus);
     window.removeEventListener('pagehide', handlePageHideOrUnload);
     window.removeEventListener('beforeunload', handleBeforeUnload);
     window.removeEventListener('keydown', handleKeyDown);

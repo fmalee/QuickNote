@@ -8,8 +8,10 @@ import type {
   AppendNoteArgs,
   AppendResult,
   BackfillIdsResult,
+  CheckNoteDiskStateArgs,
   CleanUnusedAssetsArgs,
   CleanUnusedAssetsResult,
+  ClearRecoverySnapshotArgs,
   CommandEntry,
   CommandSearchArgs,
   CreateNoteArgs,
@@ -31,6 +33,7 @@ import type {
   LibraryInfo,
   MainWindowArgs,
   NavTreeSnapshot,
+  NoteDiskState,
   NoteDoc,
   NoteSummary,
   NoteUpdateMetaArgs,
@@ -40,6 +43,7 @@ import type {
   PathEntry,
   QuickBarArgs,
   ReadNoteArgs,
+  RecoverySnapshot,
   RelPathArgs,
   RelatedNoteItem,
   RenameNoteArgs,
@@ -47,6 +51,7 @@ import type {
   ResolvedTarget,
   RunExternalArgs,
   SaveImageArgs,
+  SaveRecoverySnapshotArgs,
   SavedImageResult,
   ScanUnusedAssetsArgs,
   SearchQueryArgs,
@@ -199,6 +204,22 @@ export function notesGetTreeAndTags(): Promise<NavTreeSnapshot> {
 
 export function noteRead(args: ReadNoteArgs): Promise<NoteDoc> {
   return invoke<NoteDoc>('note_read', { args });
+}
+
+export function noteCheckDiskState(args: CheckNoteDiskStateArgs): Promise<NoteDiskState> {
+  return invoke<NoteDiskState>('note_check_disk_state', { args });
+}
+
+export function recoverySnapshotSave(args: SaveRecoverySnapshotArgs): Promise<RecoverySnapshot> {
+  return invoke<RecoverySnapshot>('recovery_snapshot_save', { args });
+}
+
+export function recoverySnapshotsList(): Promise<RecoverySnapshot[]> {
+  return invoke<RecoverySnapshot[]>('recovery_snapshots_list');
+}
+
+export function recoverySnapshotClear(args: ClearRecoverySnapshotArgs): Promise<void> {
+  return invoke<void>('recovery_snapshot_clear', { args });
 }
 
 export function noteCreate(args: CreateNoteArgs): Promise<NoteDoc> {

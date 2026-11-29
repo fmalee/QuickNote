@@ -11,7 +11,27 @@ import { useNotesStore } from '@/features/notes';
 import { isAppError } from '@/lib/ipc/commands';
 import { pushStatusNotice, pushToastNotice, useNotificationStore } from '@/lib/notifications';
 import { extractEditorErrorMessage, resolveExternalActions, runExternalAction } from './api';
+import { deriveTabTitle } from './core/tabModel';
 import { useEditorTabsStore } from './store';
+
+const UNSAVED_CONFIRM_EXTERNAL_ACTION_IDS = new Set<ExternalActionId>([
+  'external.vscode',
+  'external.sublime',
+  'external.workspace',
+  'external.default',
+]);
+
+export interface PendingExternalUnsavedConfirm {
+  actionId: ExternalActionId;
+  actionTitle: string;
+  tabKey: string;
+  tabTitle: string;
+  options?: {
+    overrideStates?: readonly ExternalActionState[];
+    pinned?: boolean;
+    targetTabKey?: string;
+  };
+}
 
 export interface ExternalActionSpec {
   id: ExternalActionId;
@@ -145,6 +165,7 @@ export const useExternalActions = defineStore('externalActions', () => {
   const resolvedAbsPath = ref<string | null>(null);
   const loading = ref<boolean>(false);
   const feedback = ref<ExternalActionFeedback | null>(null);
+  const pendingUnsavedConfirm = ref<PendingExternalUnsavedConfirm | null>(null);
 
   let resolveSeq = 0;
 
@@ -245,11 +266,48 @@ export const useExternalActions = defineStore('externalActions', () => {
     });
   }
 
+  function findDirtyTargetTabForExternalAction(
+    id: ExternalActionId,
+    state: ExternalActionState,
+    targetTabKey?: string,
+  ): { key: string; title: string } | null {
+    if (!UNSAVED_CONFIRM_EXTERNAL_ACTION_IDS.has(id)) {
+      return null;
+    }
+    try {
+      const tabsStore = useEditorTabsStore();
+      if (targetTabKey) {
+        const byKey = tabsStore.tabs.find((tab) => tab.key === targetTabKey);
+        if (byKey && byKey.isDirty) {
+          return { key: byKey.key, title: deriveTabTitle(byKey) };
+        }
+        return null;
+      }
+      if (state.resolvedPath) {
+        const byPath = tabsStore.tabs.find(
+          (tab) => tab.absPath === state.resolvedPath && tab.isDirty,
+        );
+        if (byPath) {
+          return { key: byPath.key, title: deriveTabTitle(byPath) };
+        }
+      }
+      const active = tabsStore.activeTab;
+      if (active && active.isDirty) {
+        return { key: active.key, title: deriveTabTitle(active) };
+      }
+      return null;
+    } catch {
+      return null;
+    }
+  }
+
   async function executeAction(
     id: ExternalActionId,
     options?: {
       overrideStates?: readonly ExternalActionState[];
       pinned?: boolean;
+      targetTabKey?: string;
+      skipUnsavedConfirm?: boolean;
     },
   ): Promise<boolean> {
     const targetList = options?.overrideStates ?? states.value;
@@ -264,6 +322,25 @@ export const useExternalActions = defineStore('externalActions', () => {
         'status',
       );
       return false;
+    }
+
+    if (!options?.skipUnsavedConfirm) {
+      const dirtyTarget = findDirtyTargetTabForExternalAction(id, state, options?.targetTabKey);
+      if (dirtyTarget) {
+        const spec = EXTERNAL_SPEC_MAP.get(id);
+        pendingUnsavedConfirm.value = {
+          actionId: id,
+          actionTitle: spec?.title ?? '外部打开',
+          tabKey: dirtyTarget.key,
+          tabTitle: dirtyTarget.title,
+          options: {
+            overrideStates: options?.overrideStates,
+            pinned: options?.pinned,
+            targetTabKey: options?.targetTabKey,
+          },
+        };
+        return false;
+      }
     }
 
     try {
@@ -331,6 +408,54 @@ export const useExternalActions = defineStore('externalActions', () => {
     }
   }
 
+  function cancelUnsavedConfirm(): void {
+    pendingUnsavedConfirm.value = null;
+  }
+
+  async function confirmUnsavedSaveAndRun(): Promise<boolean> {
+    const pending = pendingUnsavedConfirm.value;
+    if (!pending) {
+      return false;
+    }
+    pendingUnsavedConfirm.value = null;
+    try {
+      const tabsStore = useEditorTabsStore();
+      const tab = tabsStore.tabs.find((item) => item.key === pending.tabKey);
+      if (tab) {
+        if (tab.conflictState !== null) {
+          if (tab.conflictState.kind === 'modified' && tab.conflictState.bannerDismissed) {
+            tabsStore.reopenConflictBanner(tab.key);
+          }
+          await tabsStore.activateTab(tab.key);
+          return false;
+        }
+        const saved = await tabsStore.saveTab(tab.key);
+        if (!saved) {
+          await tabsStore.activateTab(tab.key);
+          return false;
+        }
+      }
+    } catch {
+      return false;
+    }
+    return await executeAction(pending.actionId, {
+      ...pending.options,
+      skipUnsavedConfirm: true,
+    });
+  }
+
+  async function confirmUnsavedRunWithoutSave(): Promise<boolean> {
+    const pending = pendingUnsavedConfirm.value;
+    if (!pending) {
+      return false;
+    }
+    pendingUnsavedConfirm.value = null;
+    return await executeAction(pending.actionId, {
+      ...pending.options,
+      skipUnsavedConfirm: true,
+    });
+  }
+
   function clearFeedback(): void {
     feedback.value = null;
     try {
@@ -345,6 +470,7 @@ export const useExternalActions = defineStore('externalActions', () => {
     resolvedAbsPath,
     loading,
     feedback,
+    pendingUnsavedConfirm,
     menuItems,
     isActionEnabled,
     getDisabledReason,
@@ -352,6 +478,9 @@ export const useExternalActions = defineStore('externalActions', () => {
     refreshForDoc,
     resolveForTarget,
     executeAction,
+    confirmUnsavedSaveAndRun,
+    confirmUnsavedRunWithoutSave,
+    cancelUnsavedConfirm,
     clearFeedback,
   };
 });

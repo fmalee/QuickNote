@@ -12,9 +12,10 @@ use crate::domain::frontmatter::{
     YamlPatchOp, YamlPatchValue,
 };
 use crate::domain::note::{
-    compose_note, compute_body_hash, meta_patch_ops, parse_note, ConflictInfo, CreateNoteArgs,
-    NoteDoc, NoteMeta, NoteMetaPatch, NoteType, NoteUpdateMetaArgs, ReadNoteArgs, RelPathArgs,
-    RenameNoteArgs, WriteNoteArgs, WriteResult, INBOX_REL_PATH,
+    compose_note, compute_body_hash, meta_patch_ops, parse_note, CheckNoteDiskStateArgs,
+    ConflictInfo, CreateNoteArgs, NoteDiskState, NoteDiskStateKind, NoteDoc, NoteMeta,
+    NoteMetaPatch, NoteType, NoteUpdateMetaArgs, ReadNoteArgs, RelPathArgs, RenameNoteArgs,
+    WriteNoteArgs, WriteResult, INBOX_REL_PATH,
 };
 use crate::domain::template::{builtin_template, render_template, TemplateVars};
 use crate::infra::fs::{atomic_write_str, map_io_error, prune_backups};
@@ -151,6 +152,103 @@ pub fn note_read(pm: &PersistenceManager, args: ReadNoteArgs) -> Result<NoteDoc,
     })
 }
 
+/// Checks whether a document on disk has been modified or deleted compared to `known_body_hash` (`D-0014`).
+/// Used to detect external modifications for external files and non-Markdown files on focus / tab switch.
+pub fn note_check_disk_state(
+    pm: &PersistenceManager,
+    args: CheckNoteDiskStateArgs,
+) -> Result<NoteDiskState, AppError> {
+    let abs_path = expand_input_path(&args.abs_path);
+    let abs_path_str = abs_path.to_string_lossy().to_string();
+    if !abs_path.is_file() {
+        return Ok(NoteDiskState {
+            abs_path: abs_path_str,
+            kind: NoteDiskStateKind::Deleted,
+            new_body: None,
+            new_body_hash: None,
+            new_meta: None,
+            mtime_ms: None,
+        });
+    }
+
+    let (mtime_ms, size_bytes) = file_mtime_and_size(&abs_path)?;
+    let raw = read_editable_utf8_file(&abs_path, size_bytes)?;
+
+    let root = pm.current_library_root()?.map(PathBuf::from);
+    let rel_path = root.as_deref().and_then(|r| resolve_rel_path(r, &abs_path));
+    let is_library = rel_path.is_some();
+
+    if !is_markdown_path(&abs_path) {
+        let disk_body_hash = compute_body_hash(&raw);
+        if disk_body_hash == args.known_body_hash {
+            return Ok(NoteDiskState {
+                abs_path: abs_path_str,
+                kind: NoteDiskStateKind::Unchanged,
+                new_body: None,
+                new_body_hash: Some(disk_body_hash),
+                new_meta: None,
+                mtime_ms: Some(mtime_ms),
+            });
+        }
+        let title = abs_path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("untitled")
+            .to_string();
+        let meta = NoteMeta {
+            title,
+            doc_type: NoteType::Note,
+            pinned: if is_library {
+                false
+            } else {
+                is_external_file_pinned(pm, &abs_path)
+            },
+            ..NoteMeta::default()
+        };
+        return Ok(NoteDiskState {
+            abs_path: abs_path_str,
+            kind: NoteDiskStateKind::Modified,
+            new_body: Some(raw),
+            new_body_hash: Some(disk_body_hash),
+            new_meta: Some(meta),
+            mtime_ms: Some(mtime_ms),
+        });
+    }
+
+    let stem = abs_path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("untitled");
+    let mut parsed = parse_note(&raw, stem);
+    if !is_library && !parsed.meta.pinned {
+        parsed.meta.pinned = is_external_file_pinned(pm, &abs_path);
+    }
+    let disk_body_hash = compute_body_hash(&parsed.body);
+    if disk_body_hash == args.known_body_hash {
+        return Ok(NoteDiskState {
+            abs_path: abs_path_str,
+            kind: NoteDiskStateKind::Unchanged,
+            new_body: None,
+            new_body_hash: Some(disk_body_hash),
+            new_meta: None,
+            mtime_ms: Some(mtime_ms),
+        });
+    }
+
+    if let Some(rel) = rel_path {
+        let _ = index_single_note(pm, &rel, &raw, mtime_ms, size_bytes as i64);
+    }
+
+    Ok(NoteDiskState {
+        abs_path: abs_path_str,
+        kind: NoteDiskStateKind::Modified,
+        new_body: Some(parsed.body),
+        new_body_hash: Some(disk_body_hash),
+        new_meta: Some(parsed.meta),
+        mtime_ms: Some(mtime_ms),
+    })
+}
+
 /// Creates a new note in `dir_rel_path`, writes it atomically, and indexes it (`C4.2`).
 pub fn note_create(pm: &PersistenceManager, args: CreateNoteArgs) -> Result<NoteDoc, AppError> {
     let title = args.title.trim();
@@ -274,6 +372,14 @@ fn resolve_template_raw(root: &Path, template_name: Option<&str>) -> Result<Stri
 /// Writes `body` with optimistic concurrency check (`base_body_hash`) and ULID back-fill (`D-0006`).
 pub fn note_write(pm: &PersistenceManager, args: WriteNoteArgs) -> Result<WriteResult, AppError> {
     let abs_path = expand_input_path(&args.abs_path);
+    pm.with_file_write_lock(&abs_path, || note_write_locked(pm, &abs_path, &args))
+}
+
+fn note_write_locked(
+    pm: &PersistenceManager,
+    abs_path: &Path,
+    args: &WriteNoteArgs,
+) -> Result<WriteResult, AppError> {
     if !abs_path.is_file() {
         return Err(AppError::with_detail(
             ErrorCode::NotFound,
@@ -282,10 +388,10 @@ pub fn note_write(pm: &PersistenceManager, args: WriteNoteArgs) -> Result<WriteR
         ));
     }
 
-    let raw = fs::read_to_string(&abs_path).map_err(|e| map_io_error(e, "Failed to read note"))?;
-    let (current_mtime_ms, _) = file_mtime_and_size(&abs_path)?;
+    let raw = fs::read_to_string(abs_path).map_err(|e| map_io_error(e, "Failed to read note"))?;
+    let (current_mtime_ms, _) = file_mtime_and_size(abs_path)?;
 
-    if !is_markdown_path(&abs_path) {
+    if !is_markdown_path(abs_path) {
         let disk_body_hash = compute_body_hash(&raw);
         if disk_body_hash != args.base_body_hash {
             let conflict = ConflictInfo {
@@ -309,12 +415,12 @@ pub fn note_write(pm: &PersistenceManager, args: WriteNoteArgs) -> Result<WriteR
         }
 
         let new_body_hash = compute_body_hash(&args.body);
-        pm.record_self_write(&abs_path, &new_body_hash);
-        if let Err(err) = atomic_write_str(&abs_path, &args.body) {
-            pm.clear_self_write(&abs_path);
+        pm.record_self_write(abs_path, &new_body_hash);
+        if let Err(err) = atomic_write_str(abs_path, &args.body) {
+            pm.clear_self_write(abs_path);
             return Err(err);
         }
-        let (new_mtime_ms, _) = file_mtime_and_size(&abs_path)?;
+        let (new_mtime_ms, _) = file_mtime_and_size(abs_path)?;
         let _ = pm.clear_recovery_snapshot(&args.abs_path);
         let abs_lossy = abs_path.to_string_lossy();
         if abs_lossy != args.abs_path {
@@ -357,7 +463,7 @@ pub fn note_write(pm: &PersistenceManager, args: WriteNoteArgs) -> Result<WriteR
     }
 
     let root = pm.current_library_root()?.map(PathBuf::from);
-    let rel_path = root.as_deref().and_then(|r| resolve_rel_path(r, &abs_path));
+    let rel_path = root.as_deref().and_then(|r| resolve_rel_path(r, abs_path));
     let is_library = rel_path.is_some();
 
     let mut ulid_backfilled = false;
@@ -391,12 +497,12 @@ pub fn note_write(pm: &PersistenceManager, args: WriteNoteArgs) -> Result<WriteR
         None
     };
     let new_body_hash = compute_body_hash(&new_parsed.body);
-    pm.record_self_write(&abs_path, &new_body_hash);
-    if let Err(err) = atomic_write_str(&abs_path, &new_content) {
-        pm.clear_self_write(&abs_path);
+    pm.record_self_write(abs_path, &new_body_hash);
+    if let Err(err) = atomic_write_str(abs_path, &new_content) {
+        pm.clear_self_write(abs_path);
         return Err(err);
     }
-    let (new_mtime_ms, new_size_bytes) = file_mtime_and_size(&abs_path)?;
+    let (new_mtime_ms, new_size_bytes) = file_mtime_and_size(abs_path)?;
 
     if let Some(rel) = rel_path {
         index_single_note(pm, &rel, &new_content, new_mtime_ms, new_size_bytes as i64)?;
@@ -421,6 +527,14 @@ pub fn note_update_meta(
     args: NoteUpdateMetaArgs,
 ) -> Result<NoteDoc, AppError> {
     let abs_path = expand_input_path(&args.abs_path);
+    pm.with_file_write_lock(&abs_path, || note_update_meta_locked(pm, &abs_path, &args))
+}
+
+fn note_update_meta_locked(
+    pm: &PersistenceManager,
+    abs_path: &Path,
+    args: &NoteUpdateMetaArgs,
+) -> Result<NoteDoc, AppError> {
     if !abs_path.is_file() {
         return Err(AppError::with_detail(
             ErrorCode::NotFound,
@@ -428,7 +542,7 @@ pub fn note_update_meta(
             abs_path.to_string_lossy().to_string(),
         ));
     }
-    if !is_markdown_path(&abs_path) {
+    if !is_markdown_path(abs_path) {
         return Err(AppError::with_detail(
             ErrorCode::ValidationError,
             "Only Markdown files support frontmatter metadata",
@@ -436,7 +550,7 @@ pub fn note_update_meta(
         ));
     }
 
-    let raw = fs::read_to_string(&abs_path).map_err(|e| map_io_error(e, "Failed to read note"))?;
+    let raw = fs::read_to_string(abs_path).map_err(|e| map_io_error(e, "Failed to read note"))?;
     let stem = abs_path
         .file_stem()
         .and_then(|s| s.to_str())
@@ -483,22 +597,22 @@ pub fn note_update_meta(
         .and_then(|s| s.to_str())
         .unwrap_or("note");
     let updated_parsed = parse_note(&new_content, meta_stem);
-    pm.record_self_write(&abs_path, &compute_body_hash(&updated_parsed.body));
-    if let Err(err) = atomic_write_str(&abs_path, &new_content) {
-        pm.clear_self_write(&abs_path);
+    pm.record_self_write(abs_path, &compute_body_hash(&updated_parsed.body));
+    if let Err(err) = atomic_write_str(abs_path, &new_content) {
+        pm.clear_self_write(abs_path);
         return Err(err);
     }
-    let (mtime_ms, size_bytes) = file_mtime_and_size(&abs_path)?;
+    let (mtime_ms, size_bytes) = file_mtime_and_size(abs_path)?;
 
     let root = pm.current_library_root()?.map(PathBuf::from);
-    if let Some(rel) = root.as_deref().and_then(|r| resolve_rel_path(r, &abs_path)) {
+    if let Some(rel) = root.as_deref().and_then(|r| resolve_rel_path(r, abs_path)) {
         index_single_note(pm, &rel, &new_content, mtime_ms, size_bytes as i64)?;
     }
 
     note_read(
         pm,
         ReadNoteArgs {
-            abs_path: args.abs_path,
+            abs_path: args.abs_path.clone(),
         },
     )
 }

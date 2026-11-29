@@ -15,6 +15,12 @@ import type {
 const {
   mockNoteRead,
   mockNoteWrite,
+  mockNoteCheckDiskState,
+  mockRecoverySnapshotSave,
+  mockRecoverySnapshotsList,
+  mockRecoverySnapshotClear,
+  mockExternalActionsResolve,
+  mockExternalActionRun,
   mockNotesList,
   mockNotesGetTreeAndTags,
   mockUiStateGet,
@@ -24,6 +30,12 @@ const {
 } = vi.hoisted(() => ({
   mockNoteRead: vi.fn(),
   mockNoteWrite: vi.fn(),
+  mockNoteCheckDiskState: vi.fn(),
+  mockRecoverySnapshotSave: vi.fn(),
+  mockRecoverySnapshotsList: vi.fn(),
+  mockRecoverySnapshotClear: vi.fn(),
+  mockExternalActionsResolve: vi.fn(),
+  mockExternalActionRun: vi.fn(),
   mockNotesList: vi.fn(),
   mockNotesGetTreeAndTags: vi.fn(),
   mockUiStateGet: vi.fn(),
@@ -37,6 +49,12 @@ vi.mock('@/lib/ipc/commands', () => ({
     typeof err === 'object' && err !== null && 'code' in err && 'message' in err,
   noteRead: mockNoteRead,
   noteWrite: mockNoteWrite,
+  noteCheckDiskState: mockNoteCheckDiskState,
+  recoverySnapshotSave: mockRecoverySnapshotSave,
+  recoverySnapshotsList: mockRecoverySnapshotsList,
+  recoverySnapshotClear: mockRecoverySnapshotClear,
+  externalActionsResolve: mockExternalActionsResolve,
+  externalActionRun: mockExternalActionRun,
   notesList: mockNotesList,
   notesGetTreeAndTags: mockNotesGetTreeAndTags,
   uiStateGet: mockUiStateGet,
@@ -48,7 +66,7 @@ vi.mock('@/lib/ipc/events', () => ({
   onIndexStatus: mockOnIndexStatus,
 }));
 
-import { EditorConflictBanner, useEditorTabsStore } from '@/features/editor';
+import { EditorConflictBanner, useEditorTabsStore, useExternalActions } from '@/features/editor';
 import { useNotesStore } from '@/features/notes';
 
 function makeMeta(overrides: Partial<NoteMeta> = {}): NoteMeta {
@@ -106,6 +124,12 @@ describe('editor autosave, ULID backfill and external change handling', () => {
 
     mockNoteRead.mockReset();
     mockNoteWrite.mockReset();
+    mockNoteCheckDiskState.mockReset();
+    mockRecoverySnapshotSave.mockReset();
+    mockRecoverySnapshotsList.mockReset();
+    mockRecoverySnapshotClear.mockReset();
+    mockExternalActionsResolve.mockReset();
+    mockExternalActionRun.mockReset();
     mockNotesList.mockReset();
     mockNotesGetTreeAndTags.mockReset();
     mockUiStateGet.mockReset();
@@ -113,6 +137,22 @@ describe('editor autosave, ULID backfill and external change handling', () => {
     mockOnFsExternalChange.mockReset();
     mockOnIndexStatus.mockReset();
 
+    mockNoteCheckDiskState.mockResolvedValue({
+      absPath: '/vault/notes/demo.md',
+      kind: 'unchanged',
+      newBody: null,
+      newBodyHash: 'hash-v1',
+      newMeta: null,
+      mtimeMs: 1000,
+    });
+    mockRecoverySnapshotSave.mockImplementation(async (args: Record<string, unknown>) => ({
+      ...args,
+      updatedAt: Date.now(),
+    }));
+    mockRecoverySnapshotsList.mockResolvedValue([]);
+    mockRecoverySnapshotClear.mockResolvedValue(undefined);
+    mockExternalActionsResolve.mockResolvedValue([]);
+    mockExternalActionRun.mockResolvedValue(undefined);
     mockUiStateGet.mockResolvedValue(makeUiState());
     mockUiStateSet.mockResolvedValue(makeUiState());
     mockNotesList.mockResolvedValue([] satisfies NoteSummary[]);
@@ -154,7 +194,7 @@ describe('editor autosave, ULID backfill and external change handling', () => {
     expect(store.activeTab?.cursorCol).toBe(7);
   });
 
-  it('auto-saves after 600ms debounce, forces save at 2000ms maxWait, and backfills ULID', async () => {
+  it('never auto-writes physical file on edit, persists Hot Exit recovery draft, and writes + backfills ULID on manual save', async () => {
     const legacyDoc = makeDoc({
       key: 'path:notes/legacy.md',
       relPath: 'notes/legacy.md',
@@ -177,14 +217,26 @@ describe('editor autosave, ULID backfill and external change handling', () => {
 
     await store.openNote(legacyDoc.relPath!, { preview: false, absPath: legacyDoc.absPath });
 
-    // 持续高频输入（每 400ms 输入一次，持续 5 次 = 2000ms），验证 maxWait 2000ms 强制保存
+    // 持续输入并等待超过原自动保存窗口，绝不静默写物理文件，但会落盘 Hot Exit 草稿快照
     for (let i = 1; i <= 5; i += 1) {
       store.updateTabBody(store.activeTab!.key, `内容-${i}`);
       await vi.advanceTimersByTimeAsync(400);
-      if (i < 5) {
-        expect(mockNoteWrite).not.toHaveBeenCalled();
-      }
+      expect(mockNoteWrite).not.toHaveBeenCalled();
     }
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(mockNoteWrite).not.toHaveBeenCalled();
+    expect(mockRecoverySnapshotSave).toHaveBeenCalledWith(
+      expect.objectContaining({
+        absPath: '/vault/notes/legacy.md',
+        dirtyBody: '内容-5',
+        baseBodyHash: 'hash-v1',
+      }),
+    );
+    expect(store.activeTab?.isDirty).toBe(true);
+    expect(store.activeTab?.saveStatus).toBe('dirty');
+
+    // 显式手动保存（⌘S -> flushSave）才写物理文件，并完成 ULID 回填与清理草稿快照
+    await store.flushSave(undefined, { manual: true });
 
     expect(mockNoteWrite).toHaveBeenCalledTimes(1);
     expect(mockNoteWrite).toHaveBeenCalledWith({
@@ -192,28 +244,22 @@ describe('editor autosave, ULID backfill and external change handling', () => {
       body: '内容-5',
       baseBodyHash: 'hash-v1',
     });
-
-    // 验证 ULID 回填更新了 key、meta 并刷新了左侧列表
     expect(store.activeKey).toBe(newUlid);
     expect(store.activeTab?.key).toBe(newUlid);
     expect(store.activeTab?.doc?.meta.id).toBe(newUlid);
     expect(store.activeTab?.baseBodyHash).toBe('hash-v2');
     expect(store.activeTab?.isDirty).toBe(false);
     expect(store.activeTab?.saveStatus).toBe('saved');
+    expect(mockRecoverySnapshotClear).toHaveBeenCalledWith({
+      storageKey: '/vault/notes/legacy.md',
+    });
     expect(refreshSpy).toHaveBeenCalled();
 
-    // 验证单次输入后 600ms 防抖触发保存
-    mockNoteWrite.mockResolvedValue({
-      bodyHash: 'hash-v3',
-      mtimeMs: 3000,
-      updatedMeta: null,
-    });
-    store.updateTabBody(newUlid, '单次防抖内容');
-    await vi.advanceTimersByTimeAsync(599);
-    expect(mockNoteWrite).toHaveBeenCalledTimes(1);
-    await vi.advanceTimersByTimeAsync(1);
-    expect(mockNoteWrite).toHaveBeenCalledTimes(2);
-    expect(store.activeTab?.baseBodyHash).toBe('hash-v3');
+    // 再次编辑并撤回至已保存内容时，自动清除脏态与草稿快照
+    store.updateTabBody(newUlid, '临时改动');
+    expect(store.activeTab?.isDirty).toBe(true);
+    store.updateTabBody(newUlid, '内容-5');
+    expect(store.activeTab?.isDirty).toBe(false);
     expect(store.activeTab?.saveStatus).toBe('saved');
   });
 
@@ -474,20 +520,287 @@ describe('editor autosave, ULID backfill and external change handling', () => {
     expect(store.activeTab?.saveStatus).toBe('conflict');
   });
 
-  it('组合态不排保存：compositionend 后才调度自动保存', async () => {
+  it('迟到自写回声既不触发冲突，也绝不静默把最新正文回滚为旧版本', async () => {
+    const doc = makeDoc({
+      body: '版本 V0',
+      bodyHash: 'hash-v0',
+    });
+    mockNoteRead.mockResolvedValue(doc);
+    const store = useEditorTabsStore();
+    await store.ensureExternalChangeListener();
+    await store.openNote(doc.relPath!, { preview: false, absPath: doc.absPath });
+
+    // 第一次手动保存 V1 -> hash-v1
+    mockNoteWrite.mockResolvedValueOnce({ bodyHash: 'hash-v1', mtimeMs: 2000, updatedMeta: null });
+    store.updateTabBody(doc.key, '版本 V1');
+    await store.flushSave(doc.key, { manual: true });
+
+    // 第二次手动保存 V2 -> hash-v2
+    mockNoteWrite.mockResolvedValueOnce({ bodyHash: 'hash-v2', mtimeMs: 3000, updatedMeta: null });
+    store.updateTabBody(doc.key, '版本 V2（最新内容）');
+    await store.flushSave(doc.key, { manual: true });
+    expect(store.activeTab?.isDirty).toBe(false);
+
+    // 模拟迟到的第一次写入 V1 的 FSEvents 回声在 1 秒后到达
+    externalChangeHandler!({
+      absPath: doc.absPath,
+      kind: 'modified',
+      newBody: '版本 V1',
+      newBodyHash: 'hash-v1',
+      newMeta: makeMeta({ title: '旧标题' }),
+    });
+
+    // 绝不能被回滚为 V1，也不能触发冲突
+    expect(store.activeTab?.draftBody).toBe('版本 V2（最新内容）');
+    expect(store.activeTab?.baseBodyHash).toBe('hash-v2');
+    expect(store.activeTab?.conflictState).toBeNull();
+  });
+
+  it('跨重启 Hot Exit：恢复未保存草稿、滚动进度，并在重启期间磁盘被外部修改时自动进入冲突态', async () => {
+    const cleanDoc = makeDoc({
+      key: 'KEY_CLEAN',
+      relPath: 'notes/clean.md',
+      absPath: '/vault/notes/clean.md',
+      body: '磁盘原文 A',
+      bodyHash: 'hash-a-disk',
+    });
+    const conflictDoc = makeDoc({
+      key: 'KEY_CONFLICT',
+      relPath: 'notes/conflict.md',
+      absPath: '/vault/notes/conflict.md',
+      body: '重启期间外部新版本 B',
+      bodyHash: 'hash-b-new-disk',
+    });
+
+    mockNotesList.mockResolvedValue([
+      {
+        key: cleanDoc.key,
+        relPath: cleanDoc.relPath,
+        absPath: cleanDoc.absPath,
+        title: 'Clean',
+        docType: 'note',
+        tags: [],
+        excerpt: '',
+        pinned: false,
+        archived: false,
+        isInbox: false,
+        mtimeMs: 1000,
+        metaError: null,
+      },
+      {
+        key: conflictDoc.key,
+        relPath: conflictDoc.relPath,
+        absPath: conflictDoc.absPath,
+        title: 'Conflict',
+        docType: 'note',
+        tags: [],
+        excerpt: '',
+        pinned: false,
+        archived: false,
+        isInbox: false,
+        mtimeMs: 2000,
+        metaError: null,
+      },
+    ]);
+
+    const uiState = makeUiState();
+    uiState.tabs = {
+      activeKey: cleanDoc.key,
+      closedStack: [],
+      items: [
+        {
+          key: cleanDoc.key,
+          relPath: cleanDoc.relPath,
+          absPath: cleanDoc.absPath,
+          isPinned: true,
+          isPreview: false,
+          scrollTop: 420,
+          cursorPos: 6,
+        },
+        {
+          key: conflictDoc.key,
+          relPath: conflictDoc.relPath,
+          absPath: conflictDoc.absPath,
+          isPinned: true,
+          isPreview: false,
+          scrollTop: 180,
+          cursorPos: 4,
+        },
+      ],
+    };
+    mockUiStateGet.mockResolvedValue(uiState);
+    mockRecoverySnapshotsList.mockResolvedValue([
+      {
+        tabKey: cleanDoc.key,
+        absPath: cleanDoc.absPath,
+        relPath: cleanDoc.relPath,
+        title: 'Clean',
+        dirtyBody: '未保存草稿 A（重启前写了三分钟）',
+        baseBodyHash: 'hash-a-disk',
+        updatedAt: 5000,
+      },
+      {
+        tabKey: conflictDoc.key,
+        absPath: conflictDoc.absPath,
+        relPath: conflictDoc.relPath,
+        title: 'Conflict',
+        dirtyBody: '重启前的本地未保存草稿 B',
+        baseBodyHash: 'hash-b-old-disk',
+        updatedAt: 6000,
+      },
+    ]);
+    mockNoteRead.mockImplementation(async ({ absPath }: { absPath: string }) => {
+      if (absPath === cleanDoc.absPath) return cleanDoc;
+      if (absPath === conflictDoc.absPath) return conflictDoc;
+      throw new Error(`unexpected read: ${absPath}`);
+    });
+
+    const store = useEditorTabsStore();
+    await store.restoreTabsFromUiState();
+
+    // 激活标签 A：磁盘未变 -> 无损恢复未保存草稿与滚动进度
+    expect(store.activeTab?.key).toBe(cleanDoc.key);
+    expect(store.activeTab?.isDirty).toBe(true);
+    expect(store.activeTab?.draftBody).toBe('未保存草稿 A（重启前写了三分钟）');
+    expect(store.activeTab?.scrollTop).toBe(420);
+    expect(store.activeTab?.conflictState).toBeNull();
+
+    // 未激活标签 B：启动时就带未保存红点标记；切过去水合发现磁盘已变 -> 自动进入冲突态且草稿不丢
+    const tabB = store.tabs.find((t) => t.key === conflictDoc.key);
+    expect(tabB?.isDirty).toBe(true);
+    await store.activateTab(conflictDoc.key);
+    expect(store.activeTab?.draftBody).toBe('重启前的本地未保存草稿 B');
+    expect(store.activeTab?.conflictState?.kind).toBe('modified');
+    expect(
+      store.activeTab?.conflictState?.kind === 'modified' && store.activeTab.conflictState.diskBody,
+    ).toBe('重启期间外部新版本 B');
+  });
+
+  it('外部文件切回焦点或标签时通过磁盘状态复核：干净态静默同步、脏态弹出冲突', async () => {
+    const extDoc = makeDoc({
+      key: 'abs:/tmp/external.ts',
+      relPath: null,
+      absPath: '/tmp/external.ts',
+      isLibrary: false,
+      body: 'const v = 1;',
+      bodyHash: 'hash-ext-v1',
+      meta: makeMeta({ id: null, title: 'external.ts' }),
+    });
+    mockNoteRead.mockResolvedValue(extDoc);
+
+    const store = useEditorTabsStore();
+    await store.openNoteByAbsPath(extDoc.absPath, { preview: false });
+
+    // 1. 外部用 VS Code 修改该文件，切回 QuickNote 触发 checkOpenTabsDiskState -> 干净态静默同步
+    mockNoteCheckDiskState.mockResolvedValueOnce({
+      absPath: extDoc.absPath,
+      kind: 'modified',
+      newBody: 'const v = 2; // from vscode',
+      newBodyHash: 'hash-ext-v2',
+      newMeta: makeMeta({ id: null, title: 'external.ts' }),
+      mtimeMs: 2000,
+    });
+    await store.checkOpenTabsDiskState();
+    expect(store.activeTab?.draftBody).toBe('const v = 2; // from vscode');
+    expect(store.activeTab?.baseBodyHash).toBe('hash-ext-v2');
+    expect(store.activeTab?.saveStatus).toBe('external-synced');
+
+    // 2. 本地修改处于脏态，同时外部再次修改 -> 复核立即进入冲突态
+    store.updateTabBody(extDoc.key, 'const v = 3; // local draft');
+    mockNoteCheckDiskState.mockResolvedValueOnce({
+      absPath: extDoc.absPath,
+      kind: 'modified',
+      newBody: 'const v = 4; // external conflict',
+      newBodyHash: 'hash-ext-v4',
+      newMeta: makeMeta({ id: null, title: 'external.ts' }),
+      mtimeMs: 3000,
+    });
+    await store.checkOpenTabsDiskState();
+    expect(store.activeTab?.conflictState?.kind).toBe('modified');
+    expect(store.activeTab?.saveStatus).toBe('conflict');
+    expect(store.activeTab?.draftBody).toBe('const v = 3; // local draft');
+  });
+
+  it('关闭未保存标签弹窗确认（方案 A）：支持取消、不保存并清草稿、保存并关闭', async () => {
+    const doc = makeDoc();
+    mockNoteRead.mockResolvedValue(doc);
+    mockNoteWrite.mockResolvedValue({ bodyHash: 'hash-saved', mtimeMs: 2000, updatedMeta: null });
+
+    const store = useEditorTabsStore();
+    await store.openNote(doc.relPath!, { preview: false, absPath: doc.absPath });
+    store.updateTabBody(doc.key, '待确认的未保存修改');
+
+    // 触发关闭 -> 不直接关闭，打开确认状态
+    store.closeTab(doc.key);
+    expect(store.tabs).toHaveLength(1);
+    expect(store.pendingCloseConfirm?.tabKeys).toEqual([doc.key]);
+    expect(mockNoteWrite).not.toHaveBeenCalled();
+
+    // 点取消 -> 保持打开
+    store.cancelCloseConfirm();
+    expect(store.pendingCloseConfirm).toBeNull();
+    expect(store.tabs).toHaveLength(1);
+
+    // 再次关闭 -> 点保存并关闭 -> 先写盘再关闭
+    store.closeTab(doc.key);
+    const closed = await store.confirmCloseSave();
+    expect(closed).toBe(true);
+    expect(mockNoteWrite).toHaveBeenCalledTimes(1);
+    expect(store.tabs).toHaveLength(0);
+
+    // 重新打开、修改后关闭 -> 点不保存 -> 不写盘且清除草稿快照
+    mockNoteWrite.mockClear();
+    mockRecoverySnapshotClear.mockClear();
+    await store.openNote(doc.relPath!, { preview: false, absPath: doc.absPath });
+    store.updateTabBody(doc.key, '准备放弃的修改');
+    store.closeTab(doc.key);
+    store.confirmCloseDiscard();
+    expect(mockNoteWrite).not.toHaveBeenCalled();
+    expect(mockRecoverySnapshotClear).toHaveBeenCalled();
+    expect(store.tabs).toHaveLength(0);
+  });
+
+  it('外部动作打开未保存文档弹窗确认（方案 A）：支持先保存再打开、直接打开磁盘版本、取消', async () => {
     const doc = makeDoc();
     mockNoteRead.mockResolvedValue(doc);
     mockNoteWrite.mockResolvedValue({ bodyHash: 'hash-v2', mtimeMs: 2000, updatedMeta: null });
-    const store = useEditorTabsStore();
-    await store.openNote(doc.relPath!, { preview: false, absPath: doc.absPath });
+    const resolvedStates = [
+      {
+        id: 'external.vscode' as const,
+        enabled: true,
+        resolvedPath: '/vault/notes',
+        disabledReason: null,
+      },
+    ];
+    mockExternalActionsResolve.mockResolvedValue(resolvedStates);
 
-    store.updateTabBody(doc.key, '新正文', 0, 1, 1, true);
-    await vi.advanceTimersByTimeAsync(5000);
+    const tabsStore = useEditorTabsStore();
+    const externalActions = useExternalActions();
+    await tabsStore.openNote(doc.relPath!, { preview: false, absPath: doc.absPath });
+    await externalActions.refreshForDoc(tabsStore.activeDoc);
+
+    // 编辑产生未保存修改后触发「在 VS Code 中打开」-> 先弹窗，不立即调用 runExternalAction
+    tabsStore.updateTabBody(doc.key, '未保存内容');
+    const started = await externalActions.executeAction('external.vscode');
+    expect(started).toBe(false);
+    expect(externalActions.pendingUnsavedConfirm?.actionId).toBe('external.vscode');
+    expect(mockExternalActionRun).not.toHaveBeenCalled();
+
+    // 选择「直接打开磁盘版本」-> 不写盘，直接拉起外部应用
+    const openedDisk = await externalActions.confirmUnsavedRunWithoutSave();
+    expect(openedDisk).toBe(true);
     expect(mockNoteWrite).not.toHaveBeenCalled();
+    expect(mockExternalActionRun).toHaveBeenCalledTimes(1);
+    expect(tabsStore.activeTab?.isDirty).toBe(true);
 
-    store.scheduleAutoSaveIfDirty(doc.key);
-    await vi.advanceTimersByTimeAsync(5000);
+    // 再次点击 -> 选择「先保存再打开」-> 先落盘再拉起外部应用
+    mockExternalActionRun.mockClear();
+    await externalActions.executeAction('external.vscode');
+    const savedAndOpened = await externalActions.confirmUnsavedSaveAndRun();
+    expect(savedAndOpened).toBe(true);
     expect(mockNoteWrite).toHaveBeenCalledTimes(1);
+    expect(mockExternalActionRun).toHaveBeenCalledTimes(1);
+    expect(tabsStore.activeTab?.isDirty).toBe(false);
   });
 
   it('无 id 文档首次保存补写 ULID 时，不保留内容过时的旧 EditorState 缓存', async () => {

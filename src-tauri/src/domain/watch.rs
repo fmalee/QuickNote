@@ -6,8 +6,8 @@ use specta::Type;
 use crate::domain::note::NoteMeta;
 use crate::domain::ui_state::CaptureMode;
 
-/// Default suppression window for self-write loop detection (`C8.5`).
-pub const SELF_WRITE_SUPPRESS_MS: i64 = 1500;
+/// Default suppression window for self-write loop detection (`C8.5`, `D-0014`).
+pub const SELF_WRITE_SUPPRESS_MS: i64 = 5000;
 
 /// Kind of external filesystem change emitted to the frontend (`C4.3`, `C8.5`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -39,16 +39,41 @@ pub struct QuickBarDraft {
     pub updated_at: i64,
 }
 
-/// Unsaved editor crash-recovery snapshot stored under `$APP_DATA_DIR/recovery/` (`C6.1`).
+/// Unsaved editor Hot Exit / crash-recovery snapshot stored under `$APP_DATA_DIR/recovery/` (`C6.1`, `D-0014`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct RecoverySnapshot {
+    #[serde(default)]
+    pub tab_key: Option<String>,
     pub abs_path: String,
     pub rel_path: Option<String>,
+    #[serde(default)]
+    pub title: Option<String>,
     pub dirty_body: String,
     pub base_body_hash: String,
     #[specta(type = specta_typescript::Number)]
     pub updated_at: i64,
+}
+
+/// Arguments for `recovery_snapshot_save` (`C6.1`, `D-0014`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SaveRecoverySnapshotArgs {
+    #[serde(default)]
+    pub tab_key: Option<String>,
+    pub abs_path: String,
+    pub rel_path: Option<String>,
+    #[serde(default)]
+    pub title: Option<String>,
+    pub dirty_body: String,
+    pub base_body_hash: String,
+}
+
+/// Arguments for `recovery_snapshot_clear` (`C6.1`, `D-0014`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ClearRecoverySnapshotArgs {
+    pub storage_key: String,
 }
 
 /// Single recorded internal write entry used for loop suppression (`C8.5`).
@@ -58,8 +83,8 @@ pub struct SelfWriteRecord {
     pub expires_at_ms: i64,
 }
 
-/// Maximum recent self-write hashes retained per path within the suppression window (`C8.5`).
-const MAX_SELF_WRITE_HISTORY_PER_PATH: usize = 8;
+/// Maximum recent self-write hashes retained per path within the suppression window (`C8.5`, `D-0014`).
+const MAX_SELF_WRITE_HISTORY_PER_PATH: usize = 16;
 
 /// Pure state machine that suppresses `notify` callbacks triggered by QuickNote's own writes (`C8.5`).
 /// Keeps a bounded per-path history within [`SELF_WRITE_SUPPRESS_MS`] so rapid consecutive autosaves

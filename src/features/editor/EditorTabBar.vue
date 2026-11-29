@@ -161,6 +161,7 @@ async function handleContextMenuSelect(id: string): Promise<void> {
     await externalActions.executeAction(id, {
       overrideStates: contextTabStates.value,
       pinned: tab.doc?.meta.pinned,
+      targetTabKey: tab.key,
     });
     return;
   }

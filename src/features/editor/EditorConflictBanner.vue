@@ -68,10 +68,10 @@ const showDeletedBanner = computed(() => activeTab.value?.conflictState?.kind ==
   <div v-else-if="showDismissedConflictNotice && activeTab" class="qn-conflict-banner-wrap">
     <QnBanner
       tone="warning"
-      title="自动保存已暂停（存在未处理冲突）"
+      title="存在未处理的磁盘冲突"
       data-testid="editor-conflict-paused-banner"
     >
-      磁盘冲突解决前，当前编辑内容不会自动写入磁盘。
+      磁盘冲突解决前，按 ⌘S 不会覆盖磁盘文件，草稿仍保存在本地恢复区。
       <template #actions>
         <QnButton
           size="sm"

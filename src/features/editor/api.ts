@@ -1,20 +1,25 @@
 import type {
+  CheckNoteDiskStateArgs,
   CleanUnusedAssetsArgs,
   CleanUnusedAssetsResult,
+  ClearRecoverySnapshotArgs,
   ExternalActionState,
   ExternalBookmark,
   ExternalChangeEvent,
   ExternalDirectoryListing,
   ExportPdfArgs,
   InboxExtractArgs,
+  NoteDiskState,
   NoteDoc,
   NoteSummary,
   NoteUpdateMetaArgs,
   OpenExternalUrlArgs,
   ReadNoteArgs,
+  RecoverySnapshot,
   ResolveExternalArgs,
   RunExternalArgs,
   SaveImageArgs,
+  SaveRecoverySnapshotArgs,
   SavedImageResult,
   UiState,
   UiStatePatchKey,
@@ -29,12 +34,16 @@ import {
   inboxExtractToNote,
   isAppError,
   listCurrentDocSiblings as listCurrentDocSiblingsIpc,
+  noteCheckDiskState,
   noteExportPdf,
   noteRead,
   noteSaveImage,
   noteUpdateMeta,
   noteWrite,
   notesList,
+  recoverySnapshotClear,
+  recoverySnapshotSave,
+  recoverySnapshotsList,
   removeExternalBookmark as removeExternalBookmarkIpc,
   settingsGet,
   uiStateGet,
@@ -50,6 +59,24 @@ export interface ConflictInfoPayload {
 
 export function readNote(args: ReadNoteArgs): Promise<NoteDoc> {
   return noteRead(args);
+}
+
+export async function checkNoteDiskState(args: CheckNoteDiskStateArgs): Promise<NoteDiskState> {
+  return await noteCheckDiskState(args);
+}
+
+export async function saveRecoverySnapshot(
+  args: SaveRecoverySnapshotArgs,
+): Promise<RecoverySnapshot> {
+  return await recoverySnapshotSave(args);
+}
+
+export async function listRecoverySnapshots(): Promise<RecoverySnapshot[]> {
+  return await recoverySnapshotsList();
+}
+
+export async function clearRecoverySnapshot(args: ClearRecoverySnapshotArgs): Promise<void> {
+  return await recoverySnapshotClear(args);
 }
 
 export function writeNote(args: WriteNoteArgs): Promise<WriteResult> {

@@ -19,8 +19,6 @@ const form = reactive({
   maxWidth: 900,
   tabSizeProse: 2,
   tabSizeCode: 4,
-  autoSaveDebounceMs: 600,
-  autoSaveMaxWaitMs: 2000,
   singleClickLink: false,
 });
 
@@ -49,8 +47,6 @@ watch(
     form.maxWidth = editor.maxWidth;
     form.tabSizeProse = editor.tabSizeProse;
     form.tabSizeCode = editor.tabSizeCode;
-    form.autoSaveDebounceMs = editor.autoSaveDebounceMs;
-    form.autoSaveMaxWaitMs = editor.autoSaveMaxWaitMs;
     form.singleClickLink = editor.singleClickLink;
   },
   { immediate: true, deep: true },
@@ -125,27 +121,12 @@ async function commitEditorSettings(): Promise<void> {
   const maxWidth = Math.max(0, Math.round(Number.isFinite(form.maxWidth) ? form.maxWidth : 900));
   const tabSizeProse = clampInt(form.tabSizeProse, 1, 8);
   const tabSizeCode = clampInt(form.tabSizeCode, 1, 8);
-  const autoSaveDebounceMs = Math.max(
-    100,
-    Math.round(Number.isFinite(form.autoSaveDebounceMs) ? form.autoSaveDebounceMs : 600),
-  );
-  const autoSaveMaxWaitMs = Math.max(
-    100,
-    Math.round(Number.isFinite(form.autoSaveMaxWaitMs) ? form.autoSaveMaxWaitMs : 2000),
-  );
-
-  if (autoSaveMaxWaitMs < autoSaveDebounceMs) {
-    validationError.value = '自动保存最大等待时间必须大于或等于防抖时间。';
-    return;
-  }
 
   form.fontSize = fontSize;
   form.lineHeight = lineHeight;
   form.maxWidth = maxWidth;
   form.tabSizeProse = tabSizeProse;
   form.tabSizeCode = tabSizeCode;
-  form.autoSaveDebounceMs = autoSaveDebounceMs;
-  form.autoSaveMaxWaitMs = autoSaveMaxWaitMs;
 
   await store.patchSettings({
     editor: {
@@ -154,8 +135,6 @@ async function commitEditorSettings(): Promise<void> {
       maxWidth,
       tabSizeProse,
       tabSizeCode,
-      autoSaveDebounceMs,
-      autoSaveMaxWaitMs,
       singleClickLink: form.singleClickLink,
     },
   });
@@ -320,36 +299,11 @@ async function onToggleSingleClickLink(event: Event): Promise<void> {
       </div>
     </QnPanelCard>
 
-    <QnPanelCard title="自动保存与交互" subtitle="调整自动保存节流阈值与链接点击方式">
+    <QnPanelCard
+      title="编辑与保存行为"
+      subtitle="未保存草稿自动保存在应用本地用于重启恢复，按 ⌘S 写入磁盘文件"
+    >
       <div class="qn-appearance-panel__form">
-        <label class="qn-appearance-panel__field">
-          <span class="qn-appearance-panel__label">自动保存防抖 (ms)</span>
-          <input
-            v-model.number="form.autoSaveDebounceMs"
-            type="number"
-            min="100"
-            step="100"
-            :disabled="store.isSettingsInvalid"
-            data-testid="editor-autosave-debounce-input"
-            class="qn-appearance-panel__control"
-            @change="commitEditorSettings"
-          />
-        </label>
-
-        <label class="qn-appearance-panel__field">
-          <span class="qn-appearance-panel__label">自动保存最大等待 (ms，≥ 防抖)</span>
-          <input
-            v-model.number="form.autoSaveMaxWaitMs"
-            type="number"
-            min="100"
-            step="100"
-            :disabled="store.isSettingsInvalid"
-            data-testid="editor-autosave-maxwait-input"
-            class="qn-appearance-panel__control"
-            @change="commitEditorSettings"
-          />
-        </label>
-
         <label class="qn-appearance-panel__checkbox-row">
           <input
             :checked="form.singleClickLink"

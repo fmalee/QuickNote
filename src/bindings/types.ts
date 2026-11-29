@@ -54,6 +54,12 @@ export type BackupPathsUiState = {
 /**  Capture formatting mode (`C3.4`, `C6.3`). */
 export type CaptureMode = "list" | "todo" | "prose";
 
+/**  Arguments for `note_check_disk_state` (`D-0014`). */
+export type CheckNoteDiskStateArgs = {
+	absPath: string,
+	knownBodyHash: string,
+};
+
 /**  Arguments for `assets_clean_unused`. */
 export type CleanUnusedAssetsArgs = {
 	/**
@@ -74,6 +80,11 @@ export type CleanUnusedAssetsResult = {
 	skippedReferencedCount: number,
 	skippedRecentCount: number,
 	failedCount: number,
+};
+
+/**  Arguments for `recovery_snapshot_clear` (`C6.1`, `D-0014`). */
+export type ClearRecoverySnapshotArgs = {
+	storageKey: string,
 };
 
 /**  Parsed command entry from a `command-book` note (`C3.4`). */
@@ -436,6 +447,19 @@ export type NavTreeSnapshot = {
 	tags: TagNode[],
 };
 
+/**  On-disk state check result used to detect external changes for both external and library files (`D-0014`). */
+export type NoteDiskState = {
+	absPath: string,
+	kind: NoteDiskStateKind,
+	newBody: string | null,
+	newBodyHash: string | null,
+	newMeta: NoteMeta | null,
+	mtimeMs: number | null,
+};
+
+/**  Outcome kind returned by `note_check_disk_state` (`D-0014`). */
+export type NoteDiskStateKind = "unchanged" | "modified" | "deleted";
+
 /**  Full document returned by `note_read` (`C3.4`). `body` never contains the YAML block. */
 export type NoteDoc = {
 	key: string,
@@ -587,10 +611,12 @@ export type ReadNoteArgs = {
 	absPath: string,
 };
 
-/**  Unsaved editor crash-recovery snapshot stored under `$APP_DATA_DIR/recovery/` (`C6.1`). */
+/**  Unsaved editor Hot Exit / crash-recovery snapshot stored under `$APP_DATA_DIR/recovery/` (`C6.1`, `D-0014`). */
 export type RecoverySnapshot = {
+	tabKey?: string | null,
 	absPath: string,
 	relPath: string | null,
+	title?: string | null,
 	dirtyBody: string,
 	baseBodyHash: string,
 	updatedAt: number,
@@ -649,6 +675,16 @@ export type SaveImageArgs = {
 	bytesBase64: string | null,
 	ext: string,
 	contextRelPath: string | null,
+};
+
+/**  Arguments for `recovery_snapshot_save` (`C6.1`, `D-0014`). */
+export type SaveRecoverySnapshotArgs = {
+	tabKey?: string | null,
+	absPath: string,
+	relPath: string | null,
+	title?: string | null,
+	dirtyBody: string,
+	baseBodyHash: string,
 };
 
 /**  Result returned by `note_save_image` (`C4.2`, `v4` §5.6.3). */

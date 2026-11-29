@@ -1,6 +1,7 @@
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use chrono::{Local, Utc};
@@ -72,6 +73,7 @@ pub struct PersistenceManager {
     ui_state: RwLock<UiState>,
     db: Mutex<Connection>,
     self_write_guard: Mutex<SelfWriteGuard>,
+    file_write_locks: Mutex<HashMap<String, Arc<Mutex<()>>>>,
 }
 
 impl PersistenceManager {
@@ -190,6 +192,7 @@ impl PersistenceManager {
             ui_state: RwLock::new(ui_state),
             db: Mutex::new(conn),
             self_write_guard: Mutex::new(SelfWriteGuard::new()),
+            file_write_locks: Mutex::new(HashMap::new()),
         })
     }
 
@@ -233,9 +236,40 @@ impl PersistenceManager {
         self.config_dir.join("recovery")
     }
 
-    pub fn recovery_snapshot_path(&self, abs_path: &str) -> PathBuf {
+    pub fn recovery_snapshot_path(&self, storage_key: &str) -> PathBuf {
         self.recovery_dir()
-            .join(format!("{}.json", compute_body_hash(abs_path)))
+            .join(format!("{}.json", compute_body_hash(storage_key)))
+    }
+
+    /// Resolves the deterministic storage key for a recovery snapshot (`abs_path` for backed files,
+    /// falling back to `tab_key` for untitled scratchpad drafts) (`D-0014`).
+    pub fn recovery_storage_key(snapshot: &RecoverySnapshot) -> &str {
+        if !snapshot.abs_path.trim().is_empty() {
+            snapshot.abs_path.as_str()
+        } else {
+            snapshot.tab_key.as_deref().unwrap_or("")
+        }
+    }
+
+    /// Serializes concurrent read-modify-write operations targeting the same file path (`D-0014`).
+    pub fn with_file_write_lock<F, T>(&self, path: &Path, f: F) -> Result<T, AppError>
+    where
+        F: FnOnce() -> Result<T, AppError>,
+    {
+        let canonical = canonicalize_watch_path(path);
+        let lock = {
+            let mut map = self.file_write_locks.lock().map_err(|_| {
+                AppError::new(ErrorCode::InternalError, "File write lock map poisoned")
+            })?;
+            Arc::clone(
+                map.entry(canonical)
+                    .or_insert_with(|| Arc::new(Mutex::new(()))),
+            )
+        };
+        let _guard = lock
+            .lock()
+            .map_err(|_| AppError::new(ErrorCode::InternalError, "File write lock poisoned"))?;
+        f()
     }
 
     /// Returns the isolated SQLite `.db` path inside `cache_dir` for `vault_root`.
@@ -342,8 +376,15 @@ impl PersistenceManager {
         Ok(())
     }
 
-    /// Persists an unsaved editor recovery snapshot under `$APP_DATA_DIR/recovery/` (`C6.1`).
+    /// Persists an unsaved editor recovery snapshot under `$APP_DATA_DIR/recovery/` (`C6.1`, `D-0014`).
     pub fn save_recovery_snapshot(&self, snapshot: &RecoverySnapshot) -> Result<(), AppError> {
+        let storage_key = Self::recovery_storage_key(snapshot);
+        if storage_key.trim().is_empty() {
+            return Err(AppError::new(
+                ErrorCode::ValidationError,
+                "Recovery snapshot requires abs_path or tab_key",
+            ));
+        }
         let dir = self.recovery_dir();
         if !dir.exists() {
             fs::create_dir_all(&dir)
@@ -356,7 +397,7 @@ impl PersistenceManager {
                 err.to_string(),
             )
         })?;
-        atomic_write_str(&self.recovery_snapshot_path(&snapshot.abs_path), &json)
+        atomic_write_str(&self.recovery_snapshot_path(storage_key), &json)
     }
 
     /// Lists all recovery snapshots under `$APP_DATA_DIR/recovery/`, sorted newest first (`C6.1`).
@@ -682,6 +723,45 @@ impl PersistenceManager {
         atomic_write_str(&self.ui_state_path(), &json)?;
         *guard = next.clone();
         Ok(next)
+    }
+
+    /// Updates main window position/size in memory without triggering disk I/O on every drag frame (`D-0014`).
+    pub fn update_main_window_geometry(
+        &self,
+        x: i32,
+        y: i32,
+        width: u32,
+        height: u32,
+    ) -> Result<(), AppError> {
+        if width < 320 || height < 240 {
+            return Ok(());
+        }
+        let mut guard = self
+            .ui_state
+            .write()
+            .map_err(|_| AppError::new(ErrorCode::InternalError, "UiState lock poisoned"))?;
+        guard.windows.main.x = x;
+        guard.windows.main.y = y;
+        guard.windows.main.width = width;
+        guard.windows.main.height = height;
+        Ok(())
+    }
+
+    /// Flushes the current in-memory `UiState` to `ui-state.json` atomically (`D-0014`).
+    pub fn flush_ui_state(&self) -> Result<(), AppError> {
+        let snapshot = self
+            .ui_state
+            .read()
+            .map_err(|_| AppError::new(ErrorCode::InternalError, "UiState lock poisoned"))?
+            .clone();
+        let json = serde_json::to_string_pretty(&snapshot).map_err(|err| {
+            AppError::with_detail(
+                ErrorCode::InternalError,
+                "Failed to serialize ui-state.json",
+                err.to_string(),
+            )
+        })?;
+        atomic_write_str(&self.ui_state_path(), &json)
     }
 
     /// Resolves the active `library_root`: when `settings.yaml` is valid, its `library_root`

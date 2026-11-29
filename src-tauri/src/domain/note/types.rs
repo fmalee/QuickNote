@@ -97,6 +97,36 @@ pub struct ReadNoteArgs {
     pub abs_path: String,
 }
 
+/// Arguments for `note_check_disk_state` (`D-0014`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct CheckNoteDiskStateArgs {
+    pub abs_path: String,
+    pub known_body_hash: String,
+}
+
+/// Outcome kind returned by `note_check_disk_state` (`D-0014`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum NoteDiskStateKind {
+    Unchanged,
+    Modified,
+    Deleted,
+}
+
+/// On-disk state check result used to detect external changes for both external and library files (`D-0014`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct NoteDiskState {
+    pub abs_path: String,
+    pub kind: NoteDiskStateKind,
+    pub new_body: Option<String>,
+    pub new_body_hash: Option<String>,
+    pub new_meta: Option<NoteMeta>,
+    #[specta(type = Option<specta_typescript::Number>)]
+    pub mtime_ms: Option<i64>,
+}
+
 /// Arguments for `note_create` (`C4.2`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]

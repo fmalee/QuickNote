@@ -5,8 +5,7 @@ import { createDocTabStub, type DocTabKind, type DocTabStub } from './docSession
 
 export const DEFAULT_INBOX_BLOAT_THRESHOLD_LINES = 500;
 export const MAX_CLOSED_STACK_SIZE = 20;
-export const DEFAULT_AUTO_SAVE_DEBOUNCE_MS = 600;
-export const DEFAULT_AUTO_SAVE_MAX_WAIT_MS = 2000;
+export const DEFAULT_RECOVERY_DEBOUNCE_MS = 300;
 
 export type EditorSaveStatus =
   'saved' | 'dirty' | 'saving' | 'conflict' | 'deleted' | 'external-synced' | 'error';
@@ -69,6 +68,14 @@ export interface EditorStatusInfo {
   docKindLabel: string;
   indentLabel: string;
   diagnosticsLabel: string;
+}
+
+export interface PendingCloseConfirm {
+  mode: 'single' | 'others';
+  tabKeys: string[];
+  keepKey: string | null;
+  primaryTitle: string;
+  dirtyCount: number;
 }
 
 export function needsExternalFrontmatterConfirm(doc: NoteDoc): boolean {

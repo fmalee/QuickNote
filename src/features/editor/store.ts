@@ -7,6 +7,7 @@ import type {
   NoteDoc,
   NoteMetaPatch,
   NoteSummary,
+  RecoverySnapshot,
   TabsUiState,
 } from '@/bindings/types';
 import { useNotesStore } from '@/features/notes';
@@ -14,16 +15,20 @@ import { useSettingsStore } from '@/features/settings';
 import type { UnlistenFn } from '@/lib/ipc/events';
 import { pushToastNotice } from '@/lib/notifications';
 import {
+  checkNoteDiskState,
   cleanUnusedAssets,
+  clearRecoverySnapshot,
   extractEditorErrorMessage,
   extractInboxToNote,
   fetchUiState,
   isConflictError,
   isNoteNotFoundError,
   listAllNotes,
+  listRecoverySnapshots,
   parseConflictInfo,
   patchUiState,
   readNote,
+  saveRecoverySnapshot,
   subscribeFsExternalChange,
   updateNoteMeta,
   writeNote,
@@ -33,9 +38,9 @@ import { DEFAULT_EDITOR_STATE_POOL_CAPACITY, EditorStatePool } from './core/edit
 import { extractAssetRefsFromMarkdown } from './extensions/markdownImages';
 import {
   buildTabFromDoc,
-  DEFAULT_AUTO_SAVE_DEBOUNCE_MS,
-  DEFAULT_AUTO_SAVE_MAX_WAIT_MS,
   DEFAULT_INBOX_BLOAT_THRESHOLD_LINES,
+  DEFAULT_RECOVERY_DEBOUNCE_MS,
+  deriveTabTitle,
   type EditorConflictState,
   type EditorPoolEntry,
   type EditorSaveStatus,
@@ -46,14 +51,14 @@ import {
   MAX_CLOSED_STACK_SIZE,
   needsExternalFrontmatterConfirm,
   type OpenNoteOptions,
+  type PendingCloseConfirm,
   toDocTabStub,
   toTabItemState,
 } from './core/tabModel';
 
 export {
-  DEFAULT_AUTO_SAVE_DEBOUNCE_MS,
-  DEFAULT_AUTO_SAVE_MAX_WAIT_MS,
   DEFAULT_INBOX_BLOAT_THRESHOLD_LINES,
+  DEFAULT_RECOVERY_DEBOUNCE_MS,
   type EditorConflictState,
   type EditorPoolEntry,
   type EditorSaveStatus,
@@ -63,9 +68,12 @@ export {
   MAX_CLOSED_STACK_SIZE,
   needsExternalFrontmatterConfirm,
   type OpenNoteOptions,
+  type PendingCloseConfirm,
 };
 
 const TABS_PERSIST_DEBOUNCE_MS = 250;
+const SELF_WRITE_ECHO_WINDOW_MS = 6000;
+const MAX_SELF_WRITE_HASH_HISTORY = 16;
 
 export const useEditorTabsStore = defineStore('editorTabs', () => {
   const settingsStore = useSettingsStore();
@@ -99,14 +107,21 @@ export const useEditorTabsStore = defineStore('editorTabs', () => {
   const scrollTarget = ref<EditorScrollTarget | null>(null);
   const confirmedExternalMetaPaths = ref<Set<string>>(new Set());
   const inboxExtractModalOpen = ref<boolean>(false);
+  const pendingCloseConfirm = ref<PendingCloseConfirm | null>(null);
 
   let persistTimer: ReturnType<typeof setTimeout> | null = null;
   let scrollSeq = 0;
+  let tabActivationSeq = 0;
   let unlistenExternalChange: UnlistenFn | null = null;
   let lastQuickBarAppendedRelPath: string | null = null;
-  const debounceTimers = new Map<string, ReturnType<typeof setTimeout>>();
-  const maxWaitTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  const recoveryTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  const pendingRecoveryByKey = new Map<string, RecoverySnapshot>();
+  const recentSelfWrittenHashesByPath = new Map<
+    string,
+    Array<{ hash: string; expiresAt: number }>
+  >();
   const inFlightSaveMap = new Map<string, Promise<boolean>>();
+  const diskCheckInFlight = new Set<string>();
 
   const activeTab = computed<EditorTab | null>(
     () => tabs.value.find((tab) => tab.key === activeKey.value) ?? null,
@@ -118,16 +133,6 @@ export const useEditorTabsStore = defineStore('editorTabs', () => {
     () =>
       settingsStore.snapshot?.settings?.inbox.bloatThresholdLines ??
       DEFAULT_INBOX_BLOAT_THRESHOLD_LINES,
-  );
-
-  const autoSaveDebounceMs = computed<number>(
-    () =>
-      settingsStore.snapshot?.settings?.editor.autoSaveDebounceMs ?? DEFAULT_AUTO_SAVE_DEBOUNCE_MS,
-  );
-
-  const autoSaveMaxWaitMs = computed<number>(
-    () =>
-      settingsStore.snapshot?.settings?.editor.autoSaveMaxWaitMs ?? DEFAULT_AUTO_SAVE_MAX_WAIT_MS,
   );
 
   const maxActiveEditorRenders = computed<number>(() => {
@@ -406,66 +411,143 @@ export const useEditorTabsStore = defineStore('editorTabs', () => {
     }
   }
 
-  function clearAutoSaveTimers(key: string): void {
-    const debounce = debounceTimers.get(key);
-    if (debounce !== undefined) {
-      clearTimeout(debounce);
-      debounceTimers.delete(key);
-    }
-    const maxWait = maxWaitTimers.get(key);
-    if (maxWait !== undefined) {
-      clearTimeout(maxWait);
-      maxWaitTimers.delete(key);
+  function getTabRecoveryStorageKey(tab: Pick<EditorTab, 'absPath' | 'key'>): string {
+    return tab.absPath || tab.key;
+  }
+
+  function clearRecoveryTimer(storageKey: string): void {
+    const timer = recoveryTimers.get(storageKey);
+    if (timer !== undefined) {
+      clearTimeout(timer);
+      recoveryTimers.delete(storageKey);
     }
   }
 
-  function migrateTimerKeys(oldKey: string, newKey: string): void {
-    if (oldKey === newKey) {
+  function clearAllRecoveryTimersForTab(tab: Pick<EditorTab, 'absPath' | 'key'>): void {
+    clearRecoveryTimer(getTabRecoveryStorageKey(tab));
+    clearRecoveryTimer(tab.key);
+  }
+
+  function recordRecentSelfWrittenHash(absPath: string, bodyHash: string): void {
+    if (!absPath || !bodyHash) {
       return;
     }
-    const debounce = debounceTimers.get(oldKey);
-    if (debounce !== undefined) {
-      debounceTimers.delete(oldKey);
-      debounceTimers.set(newKey, debounce);
+    const now = Date.now();
+    const expiresAt = now + SELF_WRITE_ECHO_WINDOW_MS;
+    const prev = (recentSelfWrittenHashesByPath.get(absPath) ?? []).filter(
+      (entry) => entry.expiresAt >= now,
+    );
+    const existing = prev.find((entry) => entry.hash === bodyHash);
+    if (existing) {
+      existing.expiresAt = expiresAt;
+    } else {
+      prev.push({ hash: bodyHash, expiresAt });
+      if (prev.length > MAX_SELF_WRITE_HASH_HISTORY) {
+        prev.splice(0, prev.length - MAX_SELF_WRITE_HASH_HISTORY);
+      }
     }
-    const maxWait = maxWaitTimers.get(oldKey);
-    if (maxWait !== undefined) {
-      maxWaitTimers.delete(oldKey);
-      maxWaitTimers.set(newKey, maxWait);
+    recentSelfWrittenHashesByPath.set(absPath, prev);
+  }
+
+  function isRecentSelfWrittenHash(absPath: string, bodyHash: string): boolean {
+    if (!absPath || !bodyHash) {
+      return false;
+    }
+    const entries = recentSelfWrittenHashesByPath.get(absPath);
+    if (!entries || entries.length === 0) {
+      return false;
+    }
+    const now = Date.now();
+    const valid = entries.filter((entry) => entry.expiresAt >= now);
+    if (valid.length === 0) {
+      recentSelfWrittenHashesByPath.delete(absPath);
+      return false;
+    }
+    recentSelfWrittenHashesByPath.set(absPath, valid);
+    return valid.some((entry) => entry.hash === bodyHash);
+  }
+
+  function findPendingRecoveryForTab(
+    tab: Pick<EditorTab, 'absPath' | 'key'>,
+  ): RecoverySnapshot | null {
+    if (tab.absPath && pendingRecoveryByKey.has(tab.absPath)) {
+      return pendingRecoveryByKey.get(tab.absPath) ?? null;
+    }
+    if (pendingRecoveryByKey.has(tab.key)) {
+      return pendingRecoveryByKey.get(tab.key) ?? null;
+    }
+    return null;
+  }
+
+  function deletePendingRecoveryForTab(tab: Pick<EditorTab, 'absPath' | 'key'>): void {
+    if (tab.absPath) {
+      pendingRecoveryByKey.delete(tab.absPath);
+    }
+    pendingRecoveryByKey.delete(tab.key);
+  }
+
+  async function persistRecoverySnapshotForTab(tab: EditorTab): Promise<void> {
+    if (!tab.isDirty) {
+      return;
+    }
+    const storageKey = getTabRecoveryStorageKey(tab);
+    if (!storageKey) {
+      return;
+    }
+    clearRecoveryTimer(storageKey);
+    try {
+      await saveRecoverySnapshot({
+        tabKey: tab.key,
+        absPath: tab.absPath,
+        relPath: tab.relPath,
+        title: deriveTabTitle(tab),
+        dirtyBody: tab.draftBody,
+        baseBodyHash: tab.baseBodyHash,
+      });
+    } catch {
+      // 草稿快照失败不阻断正常编辑或独立单元测试
     }
   }
 
-  function scheduleAutoSave(key: string): void {
-    const existingDebounce = debounceTimers.get(key);
-    if (existingDebounce !== undefined) {
-      clearTimeout(existingDebounce);
+  function scheduleRecoverySnapshot(tab: EditorTab): void {
+    const storageKey = getTabRecoveryStorageKey(tab);
+    if (!storageKey) {
+      return;
     }
-    const debounceTimer = setTimeout(() => {
-      debounceTimers.delete(key);
-      void saveTab(key);
-    }, autoSaveDebounceMs.value);
-    debounceTimers.set(key, debounceTimer);
-
-    if (!maxWaitTimers.has(key)) {
-      const maxWaitTimer = setTimeout(() => {
-        maxWaitTimers.delete(key);
-        void saveTab(key);
-      }, autoSaveMaxWaitMs.value);
-      maxWaitTimers.set(key, maxWaitTimer);
-    }
+    clearRecoveryTimer(storageKey);
+    const timer = setTimeout(() => {
+      recoveryTimers.delete(storageKey);
+      const current = tabs.value.find(
+        (item) => getTabRecoveryStorageKey(item) === storageKey || item.key === tab.key,
+      );
+      if (current && current.isDirty) {
+        void persistRecoverySnapshotForTab(current);
+      }
+    }, DEFAULT_RECOVERY_DEBOUNCE_MS);
+    recoveryTimers.set(storageKey, timer);
   }
 
-  function scheduleAutoSaveIfDirty(key: string): void {
-    const tab = tabs.value.find((item) => item.key === key);
-    if (
-      tab &&
-      tab.isDirty &&
-      tab.conflictState === null &&
-      !tab.isMissing &&
-      tab.saveStatus !== 'saving'
-    ) {
-      scheduleAutoSave(key);
+  async function clearTabRecoverySnapshot(tab: Pick<EditorTab, 'absPath' | 'key'>): Promise<void> {
+    clearAllRecoveryTimersForTab(tab);
+    deletePendingRecoveryForTab(tab);
+    const keys = new Set<string>();
+    const primary = getTabRecoveryStorageKey(tab);
+    if (primary) {
+      keys.add(primary);
     }
+    if (tab.key) {
+      keys.add(tab.key);
+    }
+    await Promise.all(
+      Array.from(keys).map((storageKey) =>
+        clearRecoverySnapshot({ storageKey }).catch(() => undefined),
+      ),
+    );
+  }
+
+  async function flushAllRecoverySnapshots(): Promise<void> {
+    const dirtyTabs = tabs.value.filter((tab) => tab.isDirty);
+    await Promise.all(dirtyTabs.map((tab) => persistRecoverySnapshotForTab(tab)));
   }
 
   function pushClosedStack(absPath: string): void {
@@ -498,6 +580,14 @@ export const useEditorTabsStore = defineStore('editorTabs', () => {
     }, TABS_PERSIST_DEBOUNCE_MS);
   }
 
+  async function persistTabsNow(): Promise<void> {
+    if (persistTimer !== null) {
+      clearTimeout(persistTimer);
+      persistTimer = null;
+    }
+    await patchUiState('tabs', buildTabsUiState()).catch(() => undefined);
+  }
+
   function recordLastActiveDoc(doc: NoteDoc): void {
     if (!doc.isLibrary) {
       return;
@@ -524,23 +614,96 @@ export const useEditorTabsStore = defineStore('editorTabs', () => {
     syncTabToPool(tab, { resetState: true, touch: true });
   }
 
+  function applyRecoveryOnHydrate(
+    tab: EditorTab,
+    doc: NoteDoc,
+    recovery: RecoverySnapshot | null,
+    hadInMemoryDirty: boolean,
+  ): void {
+    const recoveredBody = hadInMemoryDirty ? tab.draftBody : (recovery?.dirtyBody ?? doc.body);
+    const recoveredBaseHash = hadInMemoryDirty
+      ? tab.baseBodyHash
+      : (recovery?.baseBodyHash ?? doc.bodyHash);
+
+    tab.relPath = doc.relPath;
+    tab.absPath = doc.absPath;
+    tab.doc = doc;
+    tab.cachedTitle = doc.meta.title?.trim() || recovery?.title?.trim() || null;
+    tab.isMissing = false;
+    tab.evicted = false;
+    deletePendingRecoveryForTab(tab);
+
+    if (recoveredBody === doc.body) {
+      tab.draftBody = doc.body;
+      tab.baseBodyHash = doc.bodyHash;
+      tab.isDirty = false;
+      tab.conflictState = null;
+      tab.saveStatus = 'saved';
+      void clearTabRecoverySnapshot(tab);
+    } else if (recoveredBaseHash && doc.bodyHash !== recoveredBaseHash) {
+      tab.draftBody = recoveredBody;
+      tab.baseBodyHash = recoveredBaseHash;
+      tab.isDirty = true;
+      tab.conflictState = {
+        kind: 'modified',
+        diskBody: doc.body,
+        diskBodyHash: doc.bodyHash,
+        diskMeta: doc.meta,
+      };
+      tab.saveStatus = 'conflict';
+    } else {
+      tab.draftBody = recoveredBody;
+      tab.baseBodyHash = doc.bodyHash;
+      tab.isDirty = true;
+      tab.conflictState = null;
+      tab.saveStatus = 'dirty';
+    }
+    tab.syncSeq += 1;
+    syncTabToPool(tab, { resetState: true, touch: true });
+  }
+
   async function hydrateTabFromDisk(tab: EditorTab): Promise<boolean> {
-    if (tab.isMissing) {
+    const pendingRecovery = findPendingRecoveryForTab(tab);
+    const hadInMemoryDirty = tab.isDirty;
+
+    if (tab.isMissing && !pendingRecovery && !hadInMemoryDirty) {
       return false;
     }
+
     const savedCursorOffset = tab.cursorPos;
     const savedScrollTop = tab.scrollTop;
     try {
       const doc = await readNote({ absPath: tab.absPath });
-      applyDocToTab(tab, doc);
+      if (hadInMemoryDirty || pendingRecovery) {
+        applyRecoveryOnHydrate(tab, doc, pendingRecovery, hadInMemoryDirty);
+      } else {
+        applyDocToTab(tab, doc);
+      }
       recordSeenAssets(tab, doc.body);
-      tab.cursorPos = Math.max(0, Math.min(savedCursorOffset, doc.body.length));
+      if (tab.draftBody !== doc.body) {
+        recordSeenAssets(tab, tab.draftBody);
+      }
+      tab.cursorPos = Math.max(0, Math.min(savedCursorOffset, tab.draftBody.length));
       tab.scrollTop = savedScrollTop;
       evictOverflowTabs();
       return true;
     } catch (error) {
       if (isNoteNotFoundError(error)) {
-        tab.isMissing = true;
+        if (hadInMemoryDirty || pendingRecovery) {
+          if (!hadInMemoryDirty && pendingRecovery) {
+            tab.draftBody = pendingRecovery.dirtyBody;
+            tab.baseBodyHash = pendingRecovery.baseBodyHash;
+            tab.isDirty = true;
+          }
+          tab.isMissing = false;
+          tab.evicted = false;
+          tab.conflictState = { kind: 'deleted' };
+          tab.saveStatus = 'deleted';
+          tab.syncSeq += 1;
+          syncTabToPool(tab, { resetState: true, touch: true });
+        } else {
+          tab.isMissing = true;
+        }
       } else {
         reportEditorError(error);
       }
@@ -577,11 +740,11 @@ export const useEditorTabsStore = defineStore('editorTabs', () => {
 
     const nextTab = buildTabFromDoc(doc, preview);
     if (preview) {
-      const previewIndex = tabs.value.findIndex((tab) => tab.isPreview);
+      const previewIndex = tabs.value.findIndex((tab) => tab.isPreview && !tab.isDirty);
       if (previewIndex >= 0) {
         const replaced = tabs.value[previewIndex];
         if (replaced) {
-          clearAutoSaveTimers(replaced.key);
+          clearAllRecoveryTimersForTab(replaced);
           editorStatePool.delete(replaced.key);
         }
         tabs.value.splice(previewIndex, 1, nextTab);
@@ -623,10 +786,13 @@ export const useEditorTabsStore = defineStore('editorTabs', () => {
     options: OpenNoteOptions = {},
   ): Promise<EditorTab | null> {
     const preview = options.preview ?? true;
+    const reqSeq = ++tabActivationSeq;
+    lastQuickBarAppendedRelPath = null;
     errorMessage.value = null;
 
-    if (activeKey.value) {
-      await flushSave(activeKey.value);
+    const currentActive = activeTab.value;
+    if (currentActive && currentActive.isDirty) {
+      void persistRecoverySnapshotForTab(currentActive);
     }
 
     const existing = tabs.value.find(
@@ -645,6 +811,10 @@ export const useEditorTabsStore = defineStore('editorTabs', () => {
         await hydrateTabFromDisk(existing);
       } else {
         touchTabInPool(existing.key);
+        void checkTabDiskState(existing.key);
+      }
+      if (reqSeq !== tabActivationSeq) {
+        return existing;
       }
       if (existing.doc) {
         recordLastActiveDoc(existing.doc);
@@ -657,7 +827,14 @@ export const useEditorTabsStore = defineStore('editorTabs', () => {
     try {
       const absPath = await resolveAbsPath(relPathOrAbs, options.absPath);
       const doc = await readNote({ absPath });
+      if (reqSeq !== tabActivationSeq) {
+        return null;
+      }
       const opened = upsertOpenedDoc(doc, preview);
+      const pendingRecovery = findPendingRecoveryForTab(opened);
+      if (pendingRecovery) {
+        applyRecoveryOnHydrate(opened, doc, pendingRecovery, false);
+      }
       recordLastActiveDoc(doc);
       persistTabsDebounced();
       return opened;
@@ -689,8 +866,11 @@ export const useEditorTabsStore = defineStore('editorTabs', () => {
       return;
     }
 
-    if (activeKey.value && activeKey.value !== key) {
-      await flushSave(activeKey.value);
+    const reqSeq = ++tabActivationSeq;
+    lastQuickBarAppendedRelPath = null;
+    const prevTab = activeTab.value;
+    if (prevTab && prevTab.key !== target.key && prevTab.isDirty) {
+      void persistRecoverySnapshotForTab(prevTab);
     }
 
     activeKey.value = target.key;
@@ -699,6 +879,11 @@ export const useEditorTabsStore = defineStore('editorTabs', () => {
       await hydrateTabFromDisk(target);
     } else {
       touchTabInPool(target.key);
+      void checkTabDiskState(target.key);
+    }
+
+    if (reqSeq !== tabActivationSeq) {
+      return;
     }
 
     if (target.doc) {
@@ -731,7 +916,7 @@ export const useEditorTabsStore = defineStore('editorTabs', () => {
     cursorOffset?: number,
     line?: number,
     col?: number,
-    composing = false,
+    _composing = false,
   ): void {
     const tab = tabs.value.find((item) => item.key === key);
     if (!tab) {
@@ -757,14 +942,21 @@ export const useEditorTabsStore = defineStore('editorTabs', () => {
       promoted = true;
     }
 
-    tab.isDirty = true;
-    syncTabToPool(tab, { touch: true });
+    const matchesDiskSaved =
+      tab.doc !== null && tab.conflictState === null && !tab.isMissing && newBody === tab.doc.body;
 
-    if (tab.conflictState === null && !tab.isMissing) {
-      tab.saveStatus = 'dirty';
-      if (!composing) {
-        scheduleAutoSave(tab.key);
+    if (matchesDiskSaved) {
+      tab.isDirty = false;
+      tab.saveStatus = 'saved';
+      syncTabToPool(tab, { touch: true });
+      void clearTabRecoverySnapshot(tab);
+    } else {
+      tab.isDirty = true;
+      syncTabToPool(tab, { touch: true });
+      if (tab.conflictState === null && !tab.isMissing) {
+        tab.saveStatus = 'dirty';
       }
+      scheduleRecoverySnapshot(tab);
     }
 
     if (promoted) {
@@ -834,38 +1026,39 @@ export const useEditorTabsStore = defineStore('editorTabs', () => {
       return false;
     }
 
-    clearAutoSaveTimers(key);
-
     if (!tab.isDirty && tab.draftBody === tab.doc.body) {
       tab.saveStatus = 'saved';
       return true;
     }
 
     const savingBody = tab.draftBody;
+    const savingAbsPath = tab.absPath;
     tab.saveStatus = 'saving';
 
     const savePromise = (async (): Promise<boolean> => {
       try {
         const res = await writeNote({
-          absPath: tab.absPath,
+          absPath: savingAbsPath,
           body: savingBody,
           baseBodyHash: tab.baseBodyHash,
         });
+
+        recordRecentSelfWrittenHash(savingAbsPath, res.bodyHash);
 
         tab.baseBodyHash = res.bodyHash;
         tab.doc!.body = savingBody;
         tab.doc!.bodyHash = res.bodyHash;
         tab.doc!.mtimeMs = res.mtimeMs;
 
-        if (tab.draftBody !== savingBody) {
-          tab.isDirty = true;
-          tab.saveStatus = 'dirty';
-          scheduleAutoSave(tab.key);
-        } else {
-          tab.isDirty = false;
-          tab.saveStatus = 'saved';
+        // 若保存期间并发到达过自写回声造成误设冲突，清除同哈希冲突；真实外部新版本冲突保留
+        if (
+          tab.conflictState?.kind === 'modified' &&
+          tab.conflictState.diskBodyHash === res.bodyHash
+        ) {
+          tab.conflictState = null;
         }
 
+        const oldKeyBeforeMigration = tab.key;
         if (res.updatedMeta !== null) {
           tab.doc!.meta = res.updatedMeta;
           tab.cachedTitle = res.updatedMeta.title?.trim() || null;
@@ -877,11 +1070,27 @@ export const useEditorTabsStore = defineStore('editorTabs', () => {
             if (activeKey.value === oldKey) {
               activeKey.value = newKey;
             }
-            migrateTimerKeys(oldKey, newKey);
             migratePoolKey(oldKey, newKey);
             persistTabsDebounced();
           }
           notifyNotesRefresh();
+        }
+
+        if (tab.conflictState !== null) {
+          tab.isDirty = true;
+          tab.saveStatus = 'conflict';
+          scheduleRecoverySnapshot(tab);
+        } else if (tab.draftBody !== savingBody) {
+          tab.isDirty = true;
+          tab.saveStatus = 'dirty';
+          scheduleRecoverySnapshot(tab);
+        } else {
+          tab.isDirty = false;
+          tab.saveStatus = 'saved';
+          await clearTabRecoverySnapshot({ absPath: tab.absPath, key: oldKeyBeforeMigration });
+          if (tab.key !== oldKeyBeforeMigration) {
+            await clearTabRecoverySnapshot(tab);
+          }
         }
 
         syncTabToPool(tab, { touch: false });
@@ -890,7 +1099,6 @@ export const useEditorTabsStore = defineStore('editorTabs', () => {
         return true;
       } catch (error) {
         if (isConflictError(error)) {
-          clearAutoSaveTimers(tab.key);
           const info = parseConflictInfo(error);
           tab.conflictState = {
             kind: 'modified',
@@ -899,6 +1107,7 @@ export const useEditorTabsStore = defineStore('editorTabs', () => {
             diskMeta: null,
           };
           tab.saveStatus = 'conflict';
+          scheduleRecoverySnapshot(tab);
           return false;
         }
         tab.saveStatus = 'error';
@@ -956,11 +1165,17 @@ export const useEditorTabsStore = defineStore('editorTabs', () => {
     await Promise.all(dirtyKeys.map((key) => flushSave(key)));
   }
 
+  async function flushSessionState(): Promise<void> {
+    await Promise.all([flushAllRecoverySnapshots(), persistTabsNow()]);
+  }
+
   async function flushAndCleanRemovedAssets(): Promise<void> {
-    await flushAllDirtyTabs();
+    await flushSessionState();
     const removed: string[] = [];
     for (const tab of tabs.value) {
-      removed.push(...collectRemovedAssetsForTab(tab, false));
+      if (!tab.isDirty && tab.conflictState === null) {
+        removed.push(...collectRemovedAssetsForTab(tab, false));
+      }
     }
     await scheduleDeferredAssetCleanup(removed, []);
   }
@@ -972,9 +1187,11 @@ export const useEditorTabsStore = defineStore('editorTabs', () => {
       }
 
       if (event.kind === 'deleted') {
-        clearAutoSaveTimers(tab.key);
         tab.conflictState = { kind: 'deleted' };
         tab.saveStatus = 'deleted';
+        if (tab.isDirty) {
+          scheduleRecoverySnapshot(tab);
+        }
         continue;
       }
 
@@ -983,11 +1200,17 @@ export const useEditorTabsStore = defineStore('editorTabs', () => {
           notifyNotesRefresh();
           continue;
         }
-        const isEcho =
-          Boolean(event.newBodyHash) &&
-          event.newBodyHash === tab.baseBodyHash &&
-          (!event.newMeta || isSameNoteMeta(event.newMeta, tab.doc?.meta));
-        if (isEcho) {
+        if (event.newBodyHash && isRecentSelfWrittenHash(tab.absPath, event.newBodyHash)) {
+          continue;
+        }
+        const hashMatchesBase =
+          Boolean(event.newBodyHash) && event.newBodyHash === tab.baseBodyHash;
+        if (hashMatchesBase) {
+          if (event.newMeta && tab.doc && !isSameNoteMeta(event.newMeta, tab.doc.meta)) {
+            tab.doc = { ...tab.doc, meta: event.newMeta };
+            tab.cachedTitle = event.newMeta.title?.trim() || null;
+            notifyNotesRefresh();
+          }
           continue;
         }
         if (!tab.isDirty) {
@@ -1012,13 +1235,32 @@ export const useEditorTabsStore = defineStore('editorTabs', () => {
           syncTabToPool(tab, { resetState: true, touch: false });
           notifyNotesRefresh();
         } else {
-          clearAutoSaveTimers(tab.key);
+          const diskBody = event.newBody ?? '';
+          const diskHash = event.newBodyHash ?? '';
+          if (diskBody === tab.draftBody && diskHash) {
+            tab.baseBodyHash = diskHash;
+            if (tab.doc) {
+              tab.doc.body = diskBody;
+              tab.doc.bodyHash = diskHash;
+              if (event.newMeta) {
+                tab.doc.meta = event.newMeta;
+                tab.cachedTitle = event.newMeta.title?.trim() || null;
+              }
+            }
+            tab.isDirty = false;
+            tab.conflictState = null;
+            tab.saveStatus = 'saved';
+            void clearTabRecoverySnapshot(tab);
+            syncTabToPool(tab, { touch: false });
+            notifyNotesRefresh();
+            continue;
+          }
           const inMergeMode =
             tab.conflictState?.kind === 'modified' && Boolean(tab.conflictState.mergeMode);
           tab.conflictState = {
             kind: 'modified',
-            diskBody: event.newBody ?? '',
-            diskBodyHash: event.newBodyHash ?? '',
+            diskBody,
+            diskBodyHash: diskHash,
             diskMeta: event.newMeta,
             ...(inMergeMode
               ? {
@@ -1032,9 +1274,78 @@ export const useEditorTabsStore = defineStore('editorTabs', () => {
               : {}),
           };
           tab.saveStatus = 'conflict';
+          scheduleRecoverySnapshot(tab);
         }
       }
     }
+  }
+
+  async function checkTabDiskState(key: string): Promise<void> {
+    const tab = tabs.value.find((item) => item.key === key);
+    if (
+      !tab ||
+      !tab.absPath ||
+      tab.isMissing ||
+      tab.evicted ||
+      !tab.doc ||
+      tab.saveStatus === 'saving' ||
+      inFlightSaveMap.has(tab.key)
+    ) {
+      return;
+    }
+    if (diskCheckInFlight.has(tab.absPath)) {
+      return;
+    }
+    const knownHash =
+      tab.conflictState?.kind === 'modified' && tab.conflictState.diskBodyHash
+        ? tab.conflictState.diskBodyHash
+        : tab.baseBodyHash;
+    if (!knownHash) {
+      return;
+    }
+    diskCheckInFlight.add(tab.absPath);
+    try {
+      const state = await checkNoteDiskState({
+        absPath: tab.absPath,
+        knownBodyHash: knownHash,
+      });
+      if (!state || state.kind === 'unchanged') {
+        return;
+      }
+      if (state.kind === 'deleted') {
+        handleExternalChange({
+          absPath: tab.absPath,
+          kind: 'deleted',
+          newBody: null,
+          newBodyHash: null,
+          newMeta: null,
+        });
+      } else if (state.kind === 'modified') {
+        handleExternalChange({
+          absPath: tab.absPath,
+          kind: 'modified',
+          newBody: state.newBody,
+          newBodyHash: state.newBodyHash,
+          newMeta: state.newMeta,
+        });
+      }
+    } catch {
+      // 磁盘探测失败或非桌面单测环境静默容错
+    } finally {
+      diskCheckInFlight.delete(tab.absPath);
+    }
+  }
+
+  async function checkOpenTabsDiskState(): Promise<void> {
+    const targets = tabs.value.filter(
+      (tab) =>
+        Boolean(tab.absPath) &&
+        !tab.isMissing &&
+        !tab.evicted &&
+        tab.doc !== null &&
+        (tab.key === activeKey.value || !tab.doc.isLibrary),
+    );
+    await Promise.all(targets.map((tab) => checkTabDiskState(tab.key)));
   }
 
   function resolveConflictReload(key: string): void {
@@ -1043,7 +1354,6 @@ export const useEditorTabsStore = defineStore('editorTabs', () => {
       return;
     }
     const { diskBody, diskBodyHash, diskMeta } = tab.conflictState;
-    clearAutoSaveTimers(tab.key);
     tab.draftBody = diskBody;
     tab.baseBodyHash = diskBodyHash;
     if (tab.doc) {
@@ -1059,6 +1369,7 @@ export const useEditorTabsStore = defineStore('editorTabs', () => {
     tab.saveStatus = 'saved';
     tab.cursorPos = Math.min(tab.cursorPos, diskBody.length);
     tab.syncSeq += 1;
+    void clearTabRecoverySnapshot(tab);
     syncTabToPool(tab, { resetState: true, touch: false });
     evictOverflowTabs();
   }
@@ -1102,7 +1413,6 @@ export const useEditorTabsStore = defineStore('editorTabs', () => {
     if (!tab || tab.conflictState?.kind !== 'modified') {
       return;
     }
-    clearAutoSaveTimers(tab.key);
     tab.conflictState = {
       ...tab.conflictState,
       bannerDismissed: false,
@@ -1134,6 +1444,7 @@ export const useEditorTabsStore = defineStore('editorTabs', () => {
     }
     tab.draftBody = nextBody;
     tab.isDirty = true;
+    scheduleRecoverySnapshot(tab);
   }
 
   async function commitConflictMerge(key: string, mergedBody: string): Promise<boolean> {
@@ -1147,6 +1458,7 @@ export const useEditorTabsStore = defineStore('editorTabs', () => {
 
     const diskHash = tab.conflictState.diskBodyHash;
     const diskMeta = tab.conflictState.diskMeta;
+    const oldKeyBeforeMigration = tab.key;
     tab.draftBody = mergedBody;
     tab.conflictState = {
       ...tab.conflictState,
@@ -1160,6 +1472,8 @@ export const useEditorTabsStore = defineStore('editorTabs', () => {
         body: mergedBody,
         baseBodyHash: diskHash,
       });
+
+      recordRecentSelfWrittenHash(tab.absPath, res.bodyHash);
 
       tab.doc.body = mergedBody;
       tab.draftBody = mergedBody;
@@ -1178,7 +1492,6 @@ export const useEditorTabsStore = defineStore('editorTabs', () => {
           if (activeKey.value === oldKey) {
             activeKey.value = newKey;
           }
-          migrateTimerKeys(oldKey, newKey);
           migratePoolKey(oldKey, newKey);
           persistTabsDebounced();
         }
@@ -1193,6 +1506,10 @@ export const useEditorTabsStore = defineStore('editorTabs', () => {
       tab.isDirty = false;
       tab.saveStatus = 'saved';
       tab.syncSeq += 1;
+      await clearTabRecoverySnapshot({ absPath: tab.absPath, key: oldKeyBeforeMigration });
+      if (tab.key !== oldKeyBeforeMigration) {
+        await clearTabRecoverySnapshot(tab);
+      }
       syncTabToPool(tab, { resetState: true, touch: true });
       evictOverflowTabs();
       return true;
@@ -1246,7 +1563,16 @@ export const useEditorTabsStore = defineStore('editorTabs', () => {
     }
   }
 
-  function closeTab(key: string): void {
+  function needsCloseConfirm(tab: EditorTab): boolean {
+    return (
+      !tab.isMissing &&
+      (tab.isDirty ||
+        tab.conflictState?.kind === 'modified' ||
+        tab.conflictState?.kind === 'deleted')
+    );
+  }
+
+  function forceCloseTab(key: string, options: { discardChanges?: boolean } = {}): void {
     const index = tabs.value.findIndex((tab) => tab.key === key);
     if (index < 0) {
       return;
@@ -1255,24 +1581,19 @@ export const useEditorTabsStore = defineStore('editorTabs', () => {
     if (!target) {
       return;
     }
-    const pendingWrites: Array<Promise<unknown>> = [];
-    if (target.isDirty && target.conflictState === null && !target.isMissing && target.doc) {
-      pendingWrites.push(
-        writeNote({
-          absPath: target.absPath,
-          body: target.draftBody,
-          baseBodyHash: target.baseBodyHash,
-        }).catch(() => undefined),
-      );
-    }
-    const removedAssets = collectRemovedAssetsForTab(target, true);
-    clearAutoSaveTimers(target.key);
+    const shouldCleanAssets =
+      !options.discardChanges && !target.isDirty && target.conflictState === null;
+    const removedAssets = shouldCleanAssets
+      ? collectRemovedAssetsForTab(target, true)
+      : (seenAssetsByAbsPath.delete(target.absPath), []);
+
+    void clearTabRecoverySnapshot(target);
     editorStatePool.delete(target.key);
     pushClosedStack(target.absPath);
     tabs.value.splice(index, 1);
 
     if (removedAssets.length > 0) {
-      void scheduleDeferredAssetCleanup(removedAssets, pendingWrites);
+      void scheduleDeferredAssetCleanup(removedAssets, []);
     }
 
     if (activeKey.value === key) {
@@ -1287,6 +1608,7 @@ export const useEditorTabsStore = defineStore('editorTabs', () => {
           });
         } else {
           touchTabInPool(next.key);
+          void checkTabDiskState(next.key);
           if (next.doc) {
             recordLastActiveDoc(next.doc);
           }
@@ -1296,33 +1618,27 @@ export const useEditorTabsStore = defineStore('editorTabs', () => {
     persistTabsDebounced();
   }
 
-  function closeOtherTabs(key: string): void {
+  function forceCloseOtherTabs(key: string, options: { discardChanges?: boolean } = {}): void {
     const keep = tabs.value.find((tab) => tab.key === key);
     if (!keep) {
       return;
     }
-    const pendingWrites: Array<Promise<unknown>> = [];
     const removedAssets: string[] = [];
     for (const tab of tabs.value) {
       if (tab.key !== key) {
-        if (tab.isDirty && tab.conflictState === null && !tab.isMissing && tab.doc) {
-          pendingWrites.push(
-            writeNote({
-              absPath: tab.absPath,
-              body: tab.draftBody,
-              baseBodyHash: tab.baseBodyHash,
-            }).catch(() => undefined),
-          );
+        if (!options.discardChanges && !tab.isDirty && tab.conflictState === null) {
+          removedAssets.push(...collectRemovedAssetsForTab(tab, true));
+        } else {
+          seenAssetsByAbsPath.delete(tab.absPath);
         }
-        removedAssets.push(...collectRemovedAssetsForTab(tab, true));
-        clearAutoSaveTimers(tab.key);
+        void clearTabRecoverySnapshot(tab);
         editorStatePool.delete(tab.key);
         pushClosedStack(tab.absPath);
       }
     }
     tabs.value = [keep];
     if (removedAssets.length > 0) {
-      void scheduleDeferredAssetCleanup(removedAssets, pendingWrites);
+      void scheduleDeferredAssetCleanup(removedAssets, []);
     }
     activeKey.value = keep.key;
     if ((keep.evicted || !keep.doc) && !keep.isMissing) {
@@ -1333,11 +1649,115 @@ export const useEditorTabsStore = defineStore('editorTabs', () => {
       });
     } else {
       touchTabInPool(keep.key);
+      void checkTabDiskState(keep.key);
       if (keep.doc) {
         recordLastActiveDoc(keep.doc);
       }
     }
     persistTabsDebounced();
+  }
+
+  function closeTab(key: string): void {
+    const target = tabs.value.find((tab) => tab.key === key);
+    if (!target) {
+      return;
+    }
+    if (needsCloseConfirm(target)) {
+      pendingCloseConfirm.value = {
+        mode: 'single',
+        tabKeys: [target.key],
+        keepKey: null,
+        primaryTitle: deriveTabTitle(target),
+        dirtyCount: 1,
+      };
+      return;
+    }
+    forceCloseTab(key);
+  }
+
+  function closeOtherTabs(key: string): void {
+    const keep = tabs.value.find((tab) => tab.key === key);
+    if (!keep) {
+      return;
+    }
+    const others = tabs.value.filter((tab) => tab.key !== key);
+    const dirtyOthers = others.filter(needsCloseConfirm);
+    if (dirtyOthers.length > 0) {
+      pendingCloseConfirm.value = {
+        mode: 'others',
+        tabKeys: others.map((tab) => tab.key),
+        keepKey: keep.key,
+        primaryTitle: deriveTabTitle(dirtyOthers[0]!),
+        dirtyCount: dirtyOthers.length,
+      };
+      return;
+    }
+    forceCloseOtherTabs(key);
+  }
+
+  function cancelCloseConfirm(): void {
+    pendingCloseConfirm.value = null;
+  }
+
+  async function confirmCloseSave(): Promise<boolean> {
+    const req = pendingCloseConfirm.value;
+    if (!req) {
+      return true;
+    }
+    pendingCloseConfirm.value = null;
+
+    let firstFailedKey: string | null = null;
+    for (const tabKey of req.tabKeys) {
+      const tab = tabs.value.find((item) => item.key === tabKey);
+      if (!tab) {
+        continue;
+      }
+      if (!needsCloseConfirm(tab)) {
+        forceCloseTab(tab.key);
+        continue;
+      }
+      // 未水合的脏标签（如刚从重启恢复）先水合再保存，防止盲目覆盖磁盘变更
+      if (!tab.doc && !tab.isMissing) {
+        await hydrateTabFromDisk(tab);
+      }
+      if (tab.conflictState !== null) {
+        if (tab.conflictState.kind === 'modified' && tab.conflictState.bannerDismissed) {
+          tab.conflictState = { ...tab.conflictState, bannerDismissed: false };
+        }
+        firstFailedKey ??= tab.key;
+        continue;
+      }
+      const saved = await saveTab(tab.key);
+      if (saved) {
+        forceCloseTab(tab.key);
+      } else {
+        firstFailedKey ??= tab.key;
+      }
+    }
+
+    if (firstFailedKey) {
+      await activateTab(firstFailedKey);
+      return false;
+    }
+    if (req.mode === 'others' && req.keepKey) {
+      await activateTab(req.keepKey);
+    }
+    return true;
+  }
+
+  function confirmCloseDiscard(): void {
+    const req = pendingCloseConfirm.value;
+    if (!req) {
+      return;
+    }
+    pendingCloseConfirm.value = null;
+    if (req.mode === 'others' && req.keepKey) {
+      forceCloseOtherTabs(req.keepKey, { discardChanges: true });
+      return;
+    }
+    for (const tabKey of req.tabKeys) {
+      forceCloseTab(tabKey, { discardChanges: true });
+    }
   }
 
   function reorderTab(fromKey: string, toKey: string, position: 'before' | 'after'): void {
@@ -1385,10 +1805,15 @@ export const useEditorTabsStore = defineStore('editorTabs', () => {
     if (!target) {
       return;
     }
+    const oldAbsPath = target.absPath;
     target.relPath = updatedDoc.relPath;
     target.absPath = updatedDoc.absPath;
     target.cachedTitle = updatedDoc.meta.title?.trim() || null;
     target.isMissing = false;
+    if (target.isDirty && oldAbsPath && oldAbsPath !== updatedDoc.absPath) {
+      void clearRecoverySnapshot({ storageKey: oldAbsPath }).catch(() => undefined);
+      scheduleRecoverySnapshot(target);
+    }
     if (!target.evicted) {
       target.doc = updatedDoc;
       if (!target.isDirty) {
@@ -1413,7 +1838,7 @@ export const useEditorTabsStore = defineStore('editorTabs', () => {
     }
     const target = tabs.value[index];
     if (target) {
-      clearAutoSaveTimers(target.key);
+      void clearTabRecoverySnapshot(target);
       editorStatePool.delete(target.key);
     }
     tabs.value.splice(index, 1);
@@ -1443,7 +1868,11 @@ export const useEditorTabsStore = defineStore('editorTabs', () => {
     errorMessage.value = null;
     try {
       await ensureExternalChangeListener();
-      const [uiState, allNotes] = await Promise.all([fetchUiState(), listAllNotes()]);
+      const [uiState, allNotes, recoverySnapshots] = await Promise.all([
+        fetchUiState(),
+        listAllNotes(),
+        listRecoverySnapshots().catch(() => [] as RecoverySnapshot[]),
+      ]);
       const byRelPath = new Map<string, NoteSummary>();
       for (const summary of allNotes) {
         if (summary.relPath) {
@@ -1451,6 +1880,16 @@ export const useEditorTabsStore = defineStore('editorTabs', () => {
         }
       }
       const byKey = new Map<string, NoteSummary>(allNotes.map((summary) => [summary.key, summary]));
+
+      pendingRecoveryByKey.clear();
+      for (const snap of recoverySnapshots) {
+        if (snap.absPath) {
+          pendingRecoveryByKey.set(snap.absPath, snap);
+        }
+        if (snap.tabKey) {
+          pendingRecoveryByKey.set(snap.tabKey, snap);
+        }
+      }
 
       closedStack.value = [...(uiState.tabs.closedStack ?? [])].slice(-MAX_CLOSED_STACK_SIZE);
       editorStatePool.clear();
@@ -1465,12 +1904,19 @@ export const useEditorTabsStore = defineStore('editorTabs', () => {
         const resolvedAbsPath = matched?.absPath ?? item.absPath;
         const resolvedKey = matched?.key ?? item.key;
 
-        const isPreview = item.isPreview && !seenPreview;
+        const recovery =
+          (resolvedAbsPath ? pendingRecoveryByKey.get(resolvedAbsPath) : undefined) ??
+          pendingRecoveryByKey.get(resolvedKey) ??
+          pendingRecoveryByKey.get(item.key) ??
+          null;
+
+        const hasRecovery = recovery !== null;
+        const isPreview = !hasRecovery && item.isPreview && !seenPreview;
         if (isPreview) {
           seenPreview = true;
         }
 
-        const isMissing = Boolean(item.relPath !== null && matched === null);
+        const isMissing = Boolean(!hasRecovery && item.relPath !== null && matched === null);
 
         restored.push({
           key: resolvedKey,
@@ -1481,15 +1927,15 @@ export const useEditorTabsStore = defineStore('editorTabs', () => {
           scrollTop: item.scrollTop,
           cursorPos: item.cursorPos,
           doc: null,
-          cachedTitle: matched?.title?.trim() || null,
-          isDirty: false,
+          cachedTitle: matched?.title?.trim() || recovery?.title?.trim() || null,
+          isDirty: hasRecovery,
           isMissing,
           evicted: true,
           lastAccessedAt: Date.now(),
-          draftBody: '',
-          baseBodyHash: '',
+          draftBody: recovery?.dirtyBody ?? '',
+          baseBodyHash: recovery?.baseBodyHash ?? '',
           conflictState: null,
-          saveStatus: 'saved',
+          saveStatus: hasRecovery ? 'dirty' : 'saved',
           cursorLine: 1,
           cursorCol: 1,
           selectionFromLine: 1,
@@ -1595,6 +2041,7 @@ export const useEditorTabsStore = defineStore('editorTabs', () => {
     try {
       const hasQuickBarAppend = lastQuickBarAppendedRelPath !== null;
       if (!hasQuickBarAppend && tabs.value.length > 0) {
+        await checkOpenTabsDiskState();
         return;
       }
       const uiState = await fetchUiState();
@@ -1746,14 +2193,14 @@ export const useEditorTabsStore = defineStore('editorTabs', () => {
       clearTimeout(persistTimer);
       persistTimer = null;
     }
-    for (const timer of debounceTimers.values()) {
+    for (const timer of recoveryTimers.values()) {
       clearTimeout(timer);
     }
-    debounceTimers.clear();
-    for (const timer of maxWaitTimers.values()) {
-      clearTimeout(timer);
-    }
-    maxWaitTimers.clear();
+    recoveryTimers.clear();
+    pendingRecoveryByKey.clear();
+    recentSelfWrittenHashesByPath.clear();
+    diskCheckInFlight.clear();
+    pendingCloseConfirm.value = null;
     editorStatePool.clear();
     if (unlistenExternalChange) {
       unlistenExternalChange();
@@ -1777,9 +2224,8 @@ export const useEditorTabsStore = defineStore('editorTabs', () => {
     setEditorStatus,
     confirmedExternalMetaPaths,
     inboxExtractModalOpen,
+    pendingCloseConfirm,
     inboxBloatThreshold,
-    autoSaveDebounceMs,
-    autoSaveMaxWaitMs,
     maxActiveEditorRenders,
     isInboxBloated,
     getPooledEditorState,
@@ -1794,7 +2240,6 @@ export const useEditorTabsStore = defineStore('editorTabs', () => {
     activateTabByIndex,
     promoteTabToPinned,
     updateTabBody,
-    scheduleAutoSaveIfDirty,
     updateTabCursorAndScroll,
     updateTabSelection,
     hasConfirmedExternalMeta,
@@ -1808,8 +2253,13 @@ export const useEditorTabsStore = defineStore('editorTabs', () => {
     saveTab,
     flushSave,
     flushAllDirtyTabs,
+    flushAllRecoverySnapshots,
+    flushSessionState,
+    persistTabsNow,
     flushAndCleanRemovedAssets,
     handleExternalChange,
+    checkTabDiskState,
+    checkOpenTabsDiskState,
     resolveConflictReload,
     resolveConflictOverwrite,
     dismissConflictBanner,
@@ -1822,6 +2272,11 @@ export const useEditorTabsStore = defineStore('editorTabs', () => {
     ensureExternalChangeListener,
     closeTab,
     closeOtherTabs,
+    forceCloseTab,
+    forceCloseOtherTabs,
+    cancelCloseConfirm,
+    confirmCloseSave,
+    confirmCloseDiscard,
     reorderTab,
     reopenLastClosedTab,
     handleNoteRenamed,

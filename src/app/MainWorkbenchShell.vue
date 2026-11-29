@@ -687,6 +687,21 @@ const saveStatusLabel = computed<string>(() => {
 
 const charCount = computed<number>(() => editorTabsStore.activeTab?.draftBody.length ?? 0);
 
+function handleEditorStageScroll(event: Event): void {
+  const activeTab = editorTabsStore.activeTab;
+  if (!activeTab || activeTab.evicted || !activeTab.doc) {
+    return;
+  }
+  const target = event.currentTarget;
+  if (!(target instanceof HTMLElement)) {
+    return;
+  }
+  editorTabsStore.updateTabCursorAndScroll(activeTab.key, {
+    scrollTop: target.scrollTop,
+    persist: true,
+  });
+}
+
 watch(
   () => onboardingStore.libraryInfo?.root ?? null,
   (nextRoot) => {
@@ -869,6 +884,7 @@ onUnmounted(() => {
             <div
               class="qn-main-shell__editor-stage"
               :style="{ '--qn-editor-max-width': editorMaxWidth }"
+              @scroll="handleEditorStageScroll"
             >
               <div
                 v-if="editorTabsStore.activeTab?.isMissing"
@@ -890,20 +906,20 @@ onUnmounted(() => {
               </div>
 
               <div
-                v-else-if="editorTabsStore.activeDoc"
+                v-else-if="editorTabsStore.activeTab"
                 class="qn-main-shell__editor-paper"
                 data-testid="editor-doc-stage"
               >
-                <DocHeaderBar />
+                <DocHeaderBar v-if="editorTabsStore.activeDoc" />
 
                 <div class="qn-main-shell__body-stage" data-testid="editor-body-stage">
                   <EditorMergeView
                     v-if="
-                      editorTabsStore.activeTab?.conflictState?.kind === 'modified' &&
+                      editorTabsStore.activeTab.conflictState?.kind === 'modified' &&
                       editorTabsStore.activeTab.conflictState.mergeMode
                     "
                   />
-                  <MarkdownEditor v-else />
+                  <MarkdownEditor v-else v-show="Boolean(editorTabsStore.activeDoc)" />
                 </div>
               </div>
 
@@ -1039,6 +1055,91 @@ onUnmounted(() => {
       :body="editorTabsStore.activeTab?.draftBody ?? editorTabsStore.activeDoc?.body ?? ''"
       @close="exportPdfModalOpen = false"
     />
+    <QnModalShell
+      :open="Boolean(editorTabsStore.pendingCloseConfirm)"
+      title="保存未保存的更改？"
+      max-width="sm"
+      data-testid="close-dirty-tab-confirm-modal"
+      @close="editorTabsStore.cancelCloseConfirm()"
+    >
+      <p class="qn-main-shell__confirm-text">
+        <template v-if="editorTabsStore.pendingCloseConfirm?.dirtyCount === 1">
+          文档「{{
+            editorTabsStore.pendingCloseConfirm.primaryTitle
+          }}」存在未保存的修改。是否在关闭前保存到磁盘？
+        </template>
+        <template v-else-if="editorTabsStore.pendingCloseConfirm">
+          「{{ editorTabsStore.pendingCloseConfirm.primaryTitle }}」等
+          {{ editorTabsStore.pendingCloseConfirm.dirtyCount }}
+          个标签存在未保存的修改。是否在关闭前保存到磁盘？
+        </template>
+      </p>
+      <template #footer>
+        <QnButton
+          size="sm"
+          variant="ghost"
+          data-testid="close-confirm-cancel-btn"
+          @click="editorTabsStore.cancelCloseConfirm()"
+        >
+          取消
+        </QnButton>
+        <QnButton
+          size="sm"
+          variant="danger"
+          data-testid="close-confirm-discard-btn"
+          @click="editorTabsStore.confirmCloseDiscard()"
+        >
+          不保存
+        </QnButton>
+        <QnButton
+          size="sm"
+          variant="primary"
+          data-testid="close-confirm-save-btn"
+          @click="void editorTabsStore.confirmCloseSave()"
+        >
+          保存并关闭
+        </QnButton>
+      </template>
+    </QnModalShell>
+    <QnModalShell
+      :open="Boolean(externalActions.pendingUnsavedConfirm)"
+      title="当前文档有未保存修改"
+      max-width="sm"
+      data-testid="external-unsaved-confirm-modal"
+      @close="externalActions.cancelUnsavedConfirm()"
+    >
+      <p class="qn-main-shell__confirm-text">
+        文档「{{ externalActions.pendingUnsavedConfirm?.tabTitle }}」有未保存的修改。执行「{{
+          externalActions.pendingUnsavedConfirm?.actionTitle
+        }}」前是否先保存到磁盘？
+      </p>
+      <template #footer>
+        <QnButton
+          size="sm"
+          variant="ghost"
+          data-testid="external-confirm-cancel-btn"
+          @click="externalActions.cancelUnsavedConfirm()"
+        >
+          取消
+        </QnButton>
+        <QnButton
+          size="sm"
+          variant="secondary"
+          data-testid="external-confirm-open-disk-btn"
+          @click="void externalActions.confirmUnsavedRunWithoutSave()"
+        >
+          直接打开磁盘版本
+        </QnButton>
+        <QnButton
+          size="sm"
+          variant="primary"
+          data-testid="external-confirm-save-open-btn"
+          @click="void externalActions.confirmUnsavedSaveAndRun()"
+        >
+          先保存再打开
+        </QnButton>
+      </template>
+    </QnModalShell>
     <QnToastContainer
       :items="notificationStore.toasts"
       @dismiss="notificationStore.dismissToast($event)"
@@ -1241,6 +1342,13 @@ onUnmounted(() => {
   margin: 0;
   font-size: var(--qn-text-sm);
   color: var(--qn-text-secondary);
+}
+
+.qn-main-shell__confirm-text {
+  margin: 0;
+  font-size: var(--qn-text-sm);
+  line-height: 1.6;
+  color: var(--qn-text-primary);
 }
 
 .qn-main-shell__statusbar {

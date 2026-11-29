@@ -20,13 +20,14 @@ use crate::domain::external::{
 };
 use crate::domain::hotkey::HotkeyUpdateArgs;
 use crate::domain::note::{
-    BackfillIdsResult, CleanUnusedAssetsArgs, CleanUnusedAssetsResult, ConflictInfo,
-    CreateNoteArgs, DirNode, ExportPdfArgs, IndexPhase, IndexStatus, NavTreeSnapshot, NoteDoc,
-    NoteMeta, NoteMetaPatch, NoteSummary, NoteType, NoteUpdateMetaArgs, NotesFilterArgs,
-    PathCompleteArgs, PathEntry, ReadNoteArgs, RelPathArgs, RelatedNoteItem, RelatedReason,
-    RenameNoteArgs, SaveImageArgs, SavedImageResult, ScanUnusedAssetsArgs, SearchItemKind,
-    SearchQueryArgs, SearchResponse, SearchResultItem, SearchSource, TagNode, TagRenameArgs,
-    TagRenameResult, UnusedAssetEntry, UnusedAssetsScanResult, WriteNoteArgs, WriteResult,
+    BackfillIdsResult, CheckNoteDiskStateArgs, CleanUnusedAssetsArgs, CleanUnusedAssetsResult,
+    ConflictInfo, CreateNoteArgs, DirNode, ExportPdfArgs, IndexPhase, IndexStatus, NavTreeSnapshot,
+    NoteDiskState, NoteDiskStateKind, NoteDoc, NoteMeta, NoteMetaPatch, NoteSummary, NoteType,
+    NoteUpdateMetaArgs, NotesFilterArgs, PathCompleteArgs, PathEntry, ReadNoteArgs, RelPathArgs,
+    RelatedNoteItem, RelatedReason, RenameNoteArgs, SaveImageArgs, SavedImageResult,
+    ScanUnusedAssetsArgs, SearchItemKind, SearchQueryArgs, SearchResponse, SearchResultItem,
+    SearchSource, TagNode, TagRenameArgs, TagRenameResult, UnusedAssetEntry,
+    UnusedAssetsScanResult, WriteNoteArgs, WriteResult,
 };
 use crate::domain::settings::{
     EditorSettings, EditorSettingsPatch, EditorTheme, EditorsSettings, EditorsSettingsPatch,
@@ -47,7 +48,8 @@ use crate::domain::ui_state::{
     TabsUiState, TerminalPanelUiState, UiState, UiStateArgs, UiStatePatchKey, WindowsUiState,
 };
 use crate::domain::watch::{
-    ExternalChangeEvent, ExternalChangeKind, QuickBarDraft, RecoverySnapshot,
+    ClearRecoverySnapshotArgs, ExternalChangeEvent, ExternalChangeKind, QuickBarDraft,
+    RecoverySnapshot, SaveRecoverySnapshotArgs,
 };
 use crate::domain::window::{
     HideQuickBarArgs, HideReason, MainWindowArgs, QuickBarArgs, QuickBarMode,
@@ -124,6 +126,9 @@ pub fn collect_types() -> Types {
         .register::<NoteDoc>()
         .register::<NoteSummary>()
         .register::<ReadNoteArgs>()
+        .register::<CheckNoteDiskStateArgs>()
+        .register::<NoteDiskStateKind>()
+        .register::<NoteDiskState>()
         .register::<CreateNoteArgs>()
         .register::<WriteNoteArgs>()
         .register::<WriteResult>()
@@ -183,6 +188,8 @@ pub fn collect_types() -> Types {
         .register::<ExternalChangeEvent>()
         .register::<QuickBarDraft>()
         .register::<RecoverySnapshot>()
+        .register::<SaveRecoverySnapshotArgs>()
+        .register::<ClearRecoverySnapshotArgs>()
         .register::<TerminalLifecycleState>()
         .register::<TerminalExitReason>()
         .register::<TerminalSpawnArgs>()

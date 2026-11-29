@@ -4,11 +4,16 @@ use std::path::{Path, PathBuf};
 
 use quicknote_lib::application::capture::CaptureManager;
 use quicknote_lib::application::library::set_library_root;
-use quicknote_lib::application::notes::{note_create, note_write};
+use quicknote_lib::application::notes::{
+    note_check_disk_state, note_create, note_read, note_write,
+};
 use quicknote_lib::application::persistence::PersistenceManager;
 use quicknote_lib::domain::capture::AppendNoteArgs;
 use quicknote_lib::domain::markdown::{extract_headings, heading_to_slug};
-use quicknote_lib::domain::note::{parse_note, CreateNoteArgs, WriteNoteArgs, INBOX_REL_PATH};
+use quicknote_lib::domain::note::{
+    parse_note, CheckNoteDiskStateArgs, CreateNoteArgs, NoteDiskStateKind, ReadNoteArgs,
+    WriteNoteArgs, INBOX_REL_PATH,
+};
 use quicknote_lib::domain::settings::SetRootArgs;
 use quicknote_lib::domain::ui_state::CaptureMode;
 use quicknote_lib::domain::watch::{QuickBarDraft, RecoverySnapshot};
@@ -148,8 +153,10 @@ fn quickbar_draft_and_recovery_snapshots_lifecycle() -> Result<(), Box<dyn std::
     )?;
 
     let snap = RecoverySnapshot {
+        tab_key: Some(doc.key.clone()),
         abs_path: doc.abs_path.clone(),
         rel_path: doc.rel_path.clone(),
+        title: Some(doc.meta.title.clone()),
         dirty_body: "# 崩溃恢复测试\n\n未保存的脏正文。\n".to_string(),
         base_body_hash: doc.body_hash.clone(),
         updated_at: 1_700_000_123_000,
@@ -172,6 +179,112 @@ fn quickbar_draft_and_recovery_snapshots_lifecycle() -> Result<(), Box<dyn std::
         pm.list_recovery_snapshots()?.is_empty(),
         "recovery snapshot should be cleared after successful note_write"
     );
+
+    Ok(())
+}
+
+#[test]
+fn external_file_disk_state_check_and_cross_restart_hot_exit_persistence(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let app_dir = TempDir::new()?;
+    let vault_dir = TempDir::new()?;
+    let external_dir = TempDir::new()?;
+
+    let ext_file = external_dir.path().join("config.ts");
+    fs::write(&ext_file, "export const v = 1;\n")?;
+    let ext_abs = ext_file.to_string_lossy().to_string();
+
+    let initial_hash = {
+        let pm = PersistenceManager::open(app_dir.path().to_path_buf())?;
+        set_library_root(
+            &pm,
+            SetRootArgs {
+                root: vault_dir.path().to_string_lossy().to_string(),
+                create_if_missing: true,
+            },
+        )?;
+
+        let ext_doc = note_read(
+            &pm,
+            ReadNoteArgs {
+                abs_path: ext_abs.clone(),
+            },
+        )?;
+
+        // 1. 外部文件未变 -> Unchanged
+        let unchanged = note_check_disk_state(
+            &pm,
+            CheckNoteDiskStateArgs {
+                abs_path: ext_abs.clone(),
+                known_body_hash: ext_doc.body_hash.clone(),
+            },
+        )?;
+        assert_eq!(unchanged.kind, NoteDiskStateKind::Unchanged);
+        assert!(unchanged.new_body.is_none());
+
+        // 2. 外部编辑器修改文件 -> Modified + 最新内容与哈希
+        fs::write(&ext_file, "export const v = 2;\n")?;
+        let modified = note_check_disk_state(
+            &pm,
+            CheckNoteDiskStateArgs {
+                abs_path: ext_abs.clone(),
+                known_body_hash: ext_doc.body_hash.clone(),
+            },
+        )?;
+        assert_eq!(modified.kind, NoteDiskStateKind::Modified);
+        assert_eq!(modified.new_body.as_deref(), Some("export const v = 2;\n"));
+        assert!(modified.new_body_hash.is_some());
+
+        // 3. 保存两份草稿（有物理路径草稿 + 无物理路径临时空白草稿）与主窗口几何，模拟重启
+        pm.save_recovery_snapshot(&RecoverySnapshot {
+            tab_key: Some(ext_doc.key.clone()),
+            abs_path: ext_abs.clone(),
+            rel_path: None,
+            title: Some("config.ts".to_string()),
+            dirty_body: "export const v = 99; // local unsaved\n".to_string(),
+            base_body_hash: ext_doc.body_hash.clone(),
+            updated_at: 1_700_000_200_000,
+        })?;
+        pm.save_recovery_snapshot(&RecoverySnapshot {
+            tab_key: Some("draft:untitled-1".to_string()),
+            abs_path: String::new(),
+            rel_path: None,
+            title: Some("未命名草稿".to_string()),
+            dirty_body: "临时记录，无物理文件\n".to_string(),
+            base_body_hash: String::new(),
+            updated_at: 1_700_000_300_000,
+        })?;
+        pm.update_main_window_geometry(260, 140, 1440, 900)?;
+        pm.flush_ui_state()?;
+
+        ext_doc.body_hash
+    };
+
+    // 模拟进程重启：重新打开 PersistenceManager
+    let reopened = PersistenceManager::open(app_dir.path().to_path_buf())?;
+    let ui = reopened.ui_state_get()?;
+    assert_eq!(ui.windows.main.x, 260);
+    assert_eq!(ui.windows.main.y, 140);
+    assert_eq!(ui.windows.main.width, 1440);
+    assert_eq!(ui.windows.main.height, 900);
+
+    let snapshots = reopened.list_recovery_snapshots()?;
+    assert_eq!(snapshots.len(), 2);
+    assert_eq!(snapshots[0].tab_key.as_deref(), Some("draft:untitled-1"));
+    assert_eq!(snapshots[0].dirty_body, "临时记录，无物理文件\n");
+    assert_eq!(snapshots[1].abs_path, ext_abs);
+    assert_eq!(snapshots[1].base_body_hash, initial_hash);
+
+    // 4. 外部删除文件 -> Deleted
+    fs::remove_file(&ext_file)?;
+    let deleted = note_check_disk_state(
+        &reopened,
+        CheckNoteDiskStateArgs {
+            abs_path: ext_abs,
+            known_body_hash: initial_hash,
+        },
+    )?;
+    assert_eq!(deleted.kind, NoteDiskStateKind::Deleted);
 
     Ok(())
 }

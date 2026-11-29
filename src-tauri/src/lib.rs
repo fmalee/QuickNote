@@ -891,6 +891,40 @@ pub fn run() -> Result<(), tauri::Error> {
             wm.apply_activation_policy(app.handle(), policy);
 
             if main_initially_visible {
+                if has_persisted_ui_state && initial_main_mode == WindowMode::Standard {
+                    if let (Ok(ui_state), Some(main_win)) =
+                        (pm.ui_state_get(), app.get_webview_window("main"))
+                    {
+                        let m = ui_state.windows.main;
+                        if m.width >= 480 && m.height >= 360 {
+                            let _ = main_win.set_size(tauri::Size::Logical(
+                                tauri::LogicalSize::new(f64::from(m.width), f64::from(m.height)),
+                            ));
+                            let in_any_monitor = main_win
+                                .available_monitors()
+                                .ok()
+                                .map(|monitors| {
+                                    monitors.iter().any(|mon| {
+                                        let scale = mon.scale_factor().max(1.0);
+                                        let mx = (mon.position().x as f64 / scale).round() as i32;
+                                        let my = (mon.position().y as f64 / scale).round() as i32;
+                                        let mw = (mon.size().width as f64 / scale).round() as i32;
+                                        let mh = (mon.size().height as f64 / scale).round() as i32;
+                                        m.x >= mx - 200
+                                            && m.x < mx + mw - 80
+                                            && m.y >= my - 40
+                                            && m.y < my + mh - 80
+                                    })
+                                })
+                                .unwrap_or(true);
+                            if in_any_monitor {
+                                let _ = main_win.set_position(tauri::Position::Logical(
+                                    tauri::LogicalPosition::new(f64::from(m.x), f64::from(m.y)),
+                                ));
+                            }
+                        }
+                    }
+                }
                 if let Err(err) = wm.show_main(
                     app.handle(),
                     Some(initial_main_mode),
@@ -976,6 +1010,9 @@ pub fn run() -> Result<(), tauri::Error> {
                 let label = window.label();
                 if label == "main" {
                     api.prevent_close();
+                    if let Some(pm) = window.app_handle().try_state::<Arc<PersistenceManager>>() {
+                        let _ = pm.flush_ui_state();
+                    }
                     if let Some(wm) = window.app_handle().try_state::<Arc<WindowManager>>() {
                         if let Err(err) = wm.hide_main(window.app_handle()) {
                             eprintln!("[window] hide_main failed: code={:?}", err.code);
@@ -989,11 +1026,40 @@ pub fn run() -> Result<(), tauri::Error> {
                         }
                     }
                 }
-            } else if let WindowEvent::Resized(_) = event {
+            } else if let WindowEvent::Moved(_) | WindowEvent::Resized(_) = event {
                 if window.label() == "main" {
-                    if let Ok(is_fs) = window.is_fullscreen() {
-                        if let Some(wm) = window.app_handle().try_state::<Arc<WindowManager>>() {
-                            let _ = wm.sync_main_fullscreen_state(window.app_handle(), is_fs);
+                    if let WindowEvent::Resized(_) = event {
+                        if let Ok(is_fs) = window.is_fullscreen() {
+                            if let Some(wm) = window.app_handle().try_state::<Arc<WindowManager>>()
+                            {
+                                let _ = wm.sync_main_fullscreen_state(window.app_handle(), is_fs);
+                            }
+                        }
+                    }
+                    let is_regular = window
+                        .app_handle()
+                        .try_state::<Arc<WindowManager>>()
+                        .and_then(|wm| wm.current_main_layout_mode().ok())
+                        .is_some_and(|mode| mode == MainWindowLayoutMode::Regular);
+                    let visible = window.is_visible().unwrap_or(false);
+                    let fullscreen = window.is_fullscreen().unwrap_or(false);
+                    let minimized = window.is_minimized().unwrap_or(false);
+                    if is_regular && visible && !fullscreen && !minimized {
+                        if let (Ok(scale), Ok(pos), Ok(size)) = (
+                            window.scale_factor(),
+                            window.outer_position(),
+                            window.inner_size(),
+                        ) {
+                            let safe_scale = if scale > 0.0 { scale } else { 1.0 };
+                            let x = (pos.x as f64 / safe_scale).round() as i32;
+                            let y = (pos.y as f64 / safe_scale).round() as i32;
+                            let w = (size.width as f64 / safe_scale).round().max(0.0) as u32;
+                            let h = (size.height as f64 / safe_scale).round().max(0.0) as u32;
+                            if let Some(pm) =
+                                window.app_handle().try_state::<Arc<PersistenceManager>>()
+                            {
+                                let _ = pm.update_main_window_geometry(x, y, w, h);
+                            }
                         }
                     }
                 }
@@ -1027,6 +1093,10 @@ pub fn run() -> Result<(), tauri::Error> {
             commands::notes::notes_list,
             commands::notes::notes_get_tree_and_tags,
             commands::notes::note_read,
+            commands::notes::note_check_disk_state,
+            commands::notes::recovery_snapshot_save,
+            commands::notes::recovery_snapshots_list,
+            commands::notes::recovery_snapshot_clear,
             commands::notes::note_create,
             commands::notes::note_write,
             commands::notes::note_update_meta,
@@ -1065,6 +1135,9 @@ pub fn run() -> Result<(), tauri::Error> {
         .build(tauri::generate_context!())?
         .run(|app_handle, event| match event {
             tauri::RunEvent::Exit => {
+                if let Some(pm) = app_handle.try_state::<Arc<PersistenceManager>>() {
+                    let _ = pm.flush_ui_state();
+                }
                 if let Some(tm) = app_handle.try_state::<Arc<TerminalManager>>() {
                     tm.shutdown_all();
                 }
