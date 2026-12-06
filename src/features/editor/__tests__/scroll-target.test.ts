@@ -89,6 +89,10 @@ vi.mock('@codemirror/view', () => {
       mark: () => ({ range: () => ({}) }),
       replace: () => ({ range: () => ({}) }),
       set: () => ({}),
+      none: (() => {
+        const none: { map: () => unknown } = { map: () => none };
+        return none;
+      })(),
     },
     ViewPlugin: { fromClass: () => [] },
     WidgetType: class {},

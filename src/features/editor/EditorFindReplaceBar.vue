@@ -85,6 +85,16 @@ function handleSearchKeyDown(event: KeyboardEvent): void {
   if (isImeActive(event)) {
     return;
   }
+  if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'g') {
+    event.preventDefault();
+    event.stopPropagation();
+    if (event.shiftKey) {
+      emit('findPrev');
+    } else {
+      emit('findNext');
+    }
+    return;
+  }
   if (event.key === 'Escape') {
     event.preventDefault();
     event.stopPropagation();
@@ -104,6 +114,16 @@ function handleSearchKeyDown(event: KeyboardEvent): void {
 
 function handleReplaceKeyDown(event: KeyboardEvent): void {
   if (isImeActive(event)) {
+    return;
+  }
+  if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'g') {
+    event.preventDefault();
+    event.stopPropagation();
+    if (event.shiftKey) {
+      emit('findPrev');
+    } else {
+      emit('findNext');
+    }
     return;
   }
   if (event.key === 'Escape') {

@@ -38,12 +38,15 @@ import {
 import { EDITOR_FORMAT_ACTION_IDS, executeEditorFormatAction } from './extensions/markdownFormat';
 import {
   applySearchQuery,
+  clearKeptSelection,
   clearSearchQuery,
   computeMatchSummary,
   createSearchExtensions,
   findNextMatch,
   findPrevMatch,
   getSelectedSearchSeed,
+  keepCurrentSelection,
+  selectNearestMatch,
   replaceAllMatches,
   replaceCurrentMatch,
   type SearchMatchSummary,
@@ -51,6 +54,7 @@ import {
 } from './extensions/search';
 import EditorFindReplaceBar from './EditorFindReplaceBar.vue';
 import {
+  extractImageExtFromPath,
   extractImageFileFromDataTransfer,
   handleImageInsert,
   handleLocalImagePathsDrop,
@@ -179,6 +183,9 @@ function handleFindOptionsUpdate(next: SearchOptionsState): void {
   findOptions.value = next;
   if (findBarOpen.value) {
     syncSearchStateToView();
+    if (view && selectNearestMatch(view, findOptions.value)) {
+      findSummary.value = computeMatchSummary(view.state, findOptions.value);
+    }
   }
 }
 
@@ -187,6 +194,7 @@ function openFindReplaceBar(withReplace: boolean): void {
     return;
   }
   const seed = getSelectedSearchSeed(view);
+  keepCurrentSelection(view);
   if (seed !== null) {
     findOptions.value = {
       ...findOptions.value,
@@ -198,6 +206,10 @@ function openFindReplaceBar(withReplace: boolean): void {
     findReplaceExpanded.value = true;
   }
   syncSearchStateToView();
+  if (seed === null && findOptions.value.search) {
+    selectNearestMatch(view, findOptions.value);
+  }
+  findSummary.value = computeMatchSummary(view.state, findOptions.value);
   void nextTick(() => {
     if (withReplace) {
       findBarRef.value?.focusReplaceInput(true);
@@ -214,6 +226,7 @@ function closeFindReplaceBar(restoreEditorFocus = true): void {
   findBarOpen.value = false;
   if (view) {
     clearSearchQuery(view);
+    clearKeptSelection(view);
     if (restoreEditorFocus) {
       view.focus();
     }
@@ -226,6 +239,7 @@ function handleFindNext(): void {
   }
   syncSearchStateToView();
   findNextMatch(view);
+  keepCurrentSelection(view);
   findSummary.value = computeMatchSummary(view.state, findOptions.value);
 }
 
@@ -235,6 +249,7 @@ function handleFindPrev(): void {
   }
   syncSearchStateToView();
   findPrevMatch(view);
+  keepCurrentSelection(view);
   findSummary.value = computeMatchSummary(view.state, findOptions.value);
 }
 
@@ -244,6 +259,7 @@ function handleReplaceOne(): void {
   }
   syncSearchStateToView();
   replaceCurrentMatch(view);
+  keepCurrentSelection(view);
   findSummary.value = computeMatchSummary(view.state, findOptions.value);
 }
 
@@ -631,10 +647,22 @@ async function processImageFile(
 }
 
 async function processDroppedImagePaths(payload: WindowFileDropPayload): Promise<void> {
-  const activeTab = editorTabsStore.activeTab;
-  if (!activeTab || !view || payload.paths.length === 0) {
+  if (payload.paths.length === 0) {
     return;
   }
+  // 非图片文件：作为文档在新标签页打开
+  const openablePaths = payload.paths
+    .map((p) => p.trim())
+    .filter((p) => p && !extractImageExtFromPath(p));
+  for (const filePath of openablePaths) {
+    await editorTabsStore.openNoteByAbsPath(filePath, { preview: false });
+  }
+  const imagePaths = payload.paths.filter((p) => Boolean(extractImageExtFromPath(p.trim())));
+  const activeTab = editorTabsStore.activeTab;
+  if (imagePaths.length === 0 || !activeTab || !view) {
+    return;
+  }
+  payload = { ...payload, paths: imagePaths };
   const targetView = view;
   const dpr =
     typeof window !== 'undefined' && window.devicePixelRatio > 0 ? window.devicePixelRatio : 1;

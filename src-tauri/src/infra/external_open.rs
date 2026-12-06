@@ -102,6 +102,9 @@ impl ExternalLauncher for MacosExternalLauncher {
 
     fn copy_to_clipboard(&self, text: &str) -> Result<(), AppError> {
         let mut child = Command::new("pbcopy")
+            // GUI 进程无 LANG 时 pbcopy 按非 UTF-8 编码，中文路径会丢失
+            .env("LANG", "en_US.UTF-8")
+            .env("LC_ALL", "en_US.UTF-8")
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
             .stderr(Stdio::piped())

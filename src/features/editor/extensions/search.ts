@@ -8,8 +8,10 @@ import {
   searchKeymap,
   setSearchQuery,
 } from '@codemirror/search';
+import { EditorSelection, StateEffect, StateField } from '@codemirror/state';
 import type { EditorState, Extension } from '@codemirror/state';
-import { EditorView, keymap } from '@codemirror/view';
+import { Decoration, EditorView, keymap } from '@codemirror/view';
+import type { DecorationSet } from '@codemirror/view';
 
 export interface SearchOptionsState {
   search: string;
@@ -38,13 +40,94 @@ export const qnSearchPanelTheme = EditorView.theme({
   '.cm-searchMatch.cm-searchMatch-selected': {
     backgroundColor: 'var(--qn-accent)',
     color: 'var(--qn-accent-contrast)',
-    outline: '1px solid var(--qn-accent)',
+    outline: '2px solid var(--qn-accent-hover)',
+    boxShadow: '0 0 0 3px var(--qn-accent-soft)',
+    borderRadius: '2px',
+    fontWeight: '600',
+  },
+  '.qn-find-kept-selection': {
+    backgroundColor: 'var(--qn-accent)',
+    color: 'var(--qn-accent-contrast)',
+    outline: '2px solid var(--qn-accent-hover)',
+    boxShadow: '0 0 0 3px var(--qn-accent-soft)',
     borderRadius: '2px',
   },
   '.cm-searchMatch.cm-searchMatch-selected *': {
     color: 'inherit',
   },
 });
+
+/** 查找框抢走焦点后，原生选区会消失；用装饰继续显示打开查找前的选区。 */
+export const setKeptSelection = StateEffect.define<
+  readonly { from: number; to: number }[] | null
+>();
+
+const keptSelectionField = StateField.define<DecorationSet>({
+  create: () => Decoration.none,
+  update(value, tr) {
+    let next = value.map(tr.changes);
+    for (const effect of tr.effects) {
+      if (effect.is(setKeptSelection)) {
+        const ranges = effect.value;
+        next = ranges
+          ? Decoration.set(
+              ranges
+                .filter((r) => r.from < r.to)
+                .map((r) =>
+                  Decoration.mark({ class: 'qn-find-kept-selection' }).range(r.from, r.to),
+                ),
+              true,
+            )
+          : Decoration.none;
+      }
+    }
+    return next;
+  },
+  provide: (f) => EditorView.decorations.from(f),
+});
+
+export function keepCurrentSelection(view: EditorView): void {
+  const ranges = view.state.selection.ranges.filter((r) => !r.empty);
+  view.dispatch({ effects: setKeptSelection.of(ranges.length ? ranges : null) });
+}
+
+export function clearKeptSelection(view: EditorView): void {
+  view.dispatch({ effects: setKeptSelection.of(null) });
+}
+
+/** 若当前选区不是匹配项，则选中光标之后（回绕）的第一个匹配并滚动到可见。 */
+export function selectNearestMatch(view: EditorView, opts: SearchOptionsState): boolean {
+  if (!opts.search) {
+    return false;
+  }
+  const { valid, query } = validateSearchQuery(opts);
+  if (!valid || !query) {
+    return false;
+  }
+  const sel = view.state.selection.main;
+  let found: { from: number; to: number } | null = null;
+  const after = query.getCursor(view.state, sel.from);
+  const first = after.next();
+  if (!first.done) {
+    found = first.value;
+  } else {
+    const wrap = query.getCursor(view.state).next();
+    if (!wrap.done) {
+      found = wrap.value;
+    }
+  }
+  if (!found) {
+    return false;
+  }
+  if (found.from === sel.from && found.to === sel.to) {
+    return false;
+  }
+  view.dispatch({
+    selection: EditorSelection.single(found.from, found.to),
+    effects: [EditorView.scrollIntoView(found.from, { y: 'center' }), setKeptSelection.of([found])],
+  });
+  return true;
+}
 
 function createHiddenSearchPanelHost(): HTMLElement {
   const el = document.createElement('div');
@@ -166,6 +249,7 @@ export function createSearchExtensions(): Extension[] {
       createPanel: () => ({ dom: createHiddenSearchPanelHost() }),
     }),
     qnSearchPanelTheme,
+    keptSelectionField,
     keymap.of(findKeymap),
   ];
 }

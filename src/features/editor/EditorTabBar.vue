@@ -247,6 +247,10 @@ function handleWindowPointerUp(): void {
       tabsStore.reorderTab(draggingKey.value, dropTarget.value.key, dropTarget.value.position);
     }
     suppressNextClick = true;
+    // 若松手位置不在原标签上，不会触发 click，标志位须及时复位，否则会吞掉下一次真实点击
+    setTimeout(() => {
+      suppressNextClick = false;
+    }, 0);
   }
   pointerDragState = null;
   draggingKey.value = null;
