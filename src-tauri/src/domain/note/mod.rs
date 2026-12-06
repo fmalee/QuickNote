@@ -21,11 +21,12 @@ pub use tags_and_related::{
 };
 pub use types::{
     BackfillIdsResult, CheckNoteDiskStateArgs, CleanUnusedAssetsArgs, CleanUnusedAssetsResult,
-    ConflictInfo, CreateNoteArgs, DirNode, ExportPdfArgs, IndexPhase, IndexStatus, NavTreeSnapshot,
-    NoteDiskState, NoteDiskStateKind, NoteDoc, NoteMeta, NoteMetaPatch, NoteSummary, NoteType,
-    NoteUpdateMetaArgs, NotesFilterArgs, PathCompleteArgs, PathEntry, ReadNoteArgs, RelPathArgs,
-    RelatedNoteItem, RelatedReason, RenameNoteArgs, SaveAsNoteArgs, SaveImageArgs,
-    SavedImageResult, ScanUnusedAssetsArgs, SearchItemKind, SearchQueryArgs, SearchResponse,
-    SearchResultItem, SearchSource, TagNode, TagRenameArgs, TagRenameResult, UnusedAssetEntry,
-    UnusedAssetsScanResult, WriteNoteArgs, WriteResult,
+    CollectTodosArgs, ConflictInfo, CreateNoteArgs, DirNode, ExportPdfArgs, IndexPhase,
+    IndexStatus, NavTreeSnapshot, NoteDiskState, NoteDiskStateKind, NoteDoc, NoteMeta,
+    NoteMetaPatch, NoteSummary, NoteType, NoteUpdateMetaArgs, NotesFilterArgs, PathCompleteArgs,
+    PathEntry, ReadNoteArgs, RelPathArgs, RelatedNoteItem, RelatedReason, RenameNoteArgs,
+    SaveAsNoteArgs, SaveImageArgs, SavedImageResult, ScanUnusedAssetsArgs, SearchItemKind,
+    SearchQueryArgs, SearchResponse, SearchResultItem, SearchSource, TagNode, TagRenameArgs,
+    TagRenameResult, TodoBoardGroup, TodoBoardItem, UnusedAssetEntry, UnusedAssetsScanResult,
+    WriteNoteArgs, WriteResult,
 };

@@ -1107,6 +1107,7 @@ pub fn run() -> Result<(), tauri::Error> {
             commands::notes::assets_scan_unused,
             commands::notes::assets_clean_unused,
             commands::notes::notes_get_related,
+            commands::notes::notes_collect_todos,
             commands::notes::tags_batch_rename,
             commands::notes::notes_backfill_missing_ids,
             commands::notes::note_export_pdf,

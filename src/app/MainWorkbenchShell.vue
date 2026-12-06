@@ -28,6 +28,7 @@ import {
   useQuickOpen,
 } from '@/features/quickopen';
 import { SettingsErrorBanner, useSettingsStore } from '@/features/settings';
+import { TodoBoardView } from '@/features/todoboard';
 import { TerminalPanel, useTerminalStore } from '@/features/terminal';
 import {
   ACTION_KEYBINDINGS_STORAGE_KEY,
@@ -73,6 +74,7 @@ const shellRef = ref<HTMLElement | null>(null);
 const quickOpenModalOpen = ref(false);
 const quickOpenFocusTick = ref(0);
 const commandBookModalOpen = ref(false);
+const todoBoardModalOpen = ref(false);
 const commandBookFocusTick = ref(0);
 const exportPdfModalOpen = ref(false);
 const mainWindowMode = ref<WindowMode>(
@@ -311,6 +313,9 @@ function bindMainWindowActions(): void {
     }),
     actionRegistry.bindHandler('window.commandBook', () => {
       openMainCommandBook();
+    }),
+    actionRegistry.bindHandler('window.todoBoard', () => {
+      todoBoardModalOpen.value = !todoBoardModalOpen.value;
     }),
     actionRegistry.bindHandler('window.save', () =>
       editorTabsStore.flushSave(undefined, { manual: true }),
@@ -1050,6 +1055,14 @@ onUnmounted(() => {
         :focus-trigger="commandBookFocusTick"
         @close="commandBookModalOpen = false"
       />
+    </QnModalShell>
+    <QnModalShell
+      :open="todoBoardModalOpen"
+      title="待办汇总"
+      max-width="lg"
+      @close="todoBoardModalOpen = false"
+    >
+      <TodoBoardView :open="todoBoardModalOpen" @close="todoBoardModalOpen = false" />
     </QnModalShell>
     <NewNoteTemplateModal />
     <InboxExtractModal />

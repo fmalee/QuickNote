@@ -10,17 +10,19 @@ use crate::application::notes::{
     note_delete as delete_uc, note_read as read_uc, note_rename as rename_uc,
     note_save_as as save_as_uc, note_save_image as save_image_uc,
     note_update_meta as update_meta_uc, note_write as write_uc,
-    notes_backfill_missing_ids as backfill_ids_uc, notes_get_related as related_uc,
-    notes_get_tree_and_tags as tree_uc, notes_list as list_uc, tags_batch_rename as tag_rename_uc,
+    notes_backfill_missing_ids as backfill_ids_uc, notes_collect_todos as collect_todos_uc,
+    notes_get_related as related_uc, notes_get_tree_and_tags as tree_uc, notes_list as list_uc,
+    tags_batch_rename as tag_rename_uc,
 };
 use crate::application::persistence::PersistenceManager;
 use crate::domain::error::{AppError, ErrorCode};
 use crate::domain::note::{
     BackfillIdsResult, CheckNoteDiskStateArgs, CleanUnusedAssetsArgs, CleanUnusedAssetsResult,
-    CreateNoteArgs, ExportPdfArgs, NavTreeSnapshot, NoteDiskState, NoteDoc, NoteSummary,
-    NoteUpdateMetaArgs, NotesFilterArgs, ReadNoteArgs, RelPathArgs, RelatedNoteItem,
+    CollectTodosArgs, CreateNoteArgs, ExportPdfArgs, NavTreeSnapshot, NoteDiskState, NoteDoc,
+    NoteSummary, NoteUpdateMetaArgs, NotesFilterArgs, ReadNoteArgs, RelPathArgs, RelatedNoteItem,
     RenameNoteArgs, SaveAsNoteArgs, SaveImageArgs, SavedImageResult, ScanUnusedAssetsArgs,
-    TagRenameArgs, TagRenameResult, UnusedAssetsScanResult, WriteNoteArgs, WriteResult,
+    TagRenameArgs, TagRenameResult, TodoBoardGroup, UnusedAssetsScanResult, WriteNoteArgs,
+    WriteResult,
 };
 use crate::domain::watch::{ClearRecoverySnapshotArgs, RecoverySnapshot, SaveRecoverySnapshotArgs};
 use crate::infra::fs::{expand_tilde, map_io_error};
@@ -171,6 +173,14 @@ pub fn notes_get_related(
     args: RelPathArgs,
 ) -> Result<Vec<RelatedNoteItem>, AppError> {
     related_uc(&pm, args)
+}
+
+#[tauri::command]
+pub fn notes_collect_todos(
+    pm: State<'_, Arc<PersistenceManager>>,
+    args: CollectTodosArgs,
+) -> Result<Vec<TodoBoardGroup>, AppError> {
+    collect_todos_uc(&pm, args)
 }
 
 #[tauri::command]

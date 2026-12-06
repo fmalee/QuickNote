@@ -87,6 +87,11 @@ export type ClearRecoverySnapshotArgs = {
 	storageKey: string,
 };
 
+/**  Arguments for `notes_collect_todos`: heading names to aggregate across the library. */
+export type CollectTodosArgs = {
+	headings: string[],
+};
+
 /**  Parsed command entry from a `command-book` note (`C3.4`). */
 export type CommandEntry = {
 	id: string,
@@ -939,6 +944,23 @@ export type TerminalVisibilityArgs = {
 export type TerminalWriteArgs = {
 	sessionId: string,
 	dataBase64: string,
+};
+
+/**  Tasks collected from a single note. */
+export type TodoBoardGroup = {
+	relPath: string,
+	absPath: string,
+	title: string,
+	items: TodoBoardItem[],
+};
+
+/**  One task line under a watched heading. */
+export type TodoBoardItem = {
+	/**  1-based line within the note body (frontmatter stripped). */
+	line: number,
+	checked: boolean,
+	text: string,
+	heading: string,
 };
 
 /**  Complete persisted UI state (`C6.3`). */

@@ -21,13 +21,14 @@ use crate::domain::external::{
 use crate::domain::hotkey::HotkeyUpdateArgs;
 use crate::domain::note::{
     BackfillIdsResult, CheckNoteDiskStateArgs, CleanUnusedAssetsArgs, CleanUnusedAssetsResult,
-    ConflictInfo, CreateNoteArgs, DirNode, ExportPdfArgs, IndexPhase, IndexStatus, NavTreeSnapshot,
-    NoteDiskState, NoteDiskStateKind, NoteDoc, NoteMeta, NoteMetaPatch, NoteSummary, NoteType,
-    NoteUpdateMetaArgs, NotesFilterArgs, PathCompleteArgs, PathEntry, ReadNoteArgs, RelPathArgs,
-    RelatedNoteItem, RelatedReason, RenameNoteArgs, SaveAsNoteArgs, SaveImageArgs,
-    SavedImageResult, ScanUnusedAssetsArgs, SearchItemKind, SearchQueryArgs, SearchResponse,
-    SearchResultItem, SearchSource, TagNode, TagRenameArgs, TagRenameResult, UnusedAssetEntry,
-    UnusedAssetsScanResult, WriteNoteArgs, WriteResult,
+    CollectTodosArgs, ConflictInfo, CreateNoteArgs, DirNode, ExportPdfArgs, IndexPhase,
+    IndexStatus, NavTreeSnapshot, NoteDiskState, NoteDiskStateKind, NoteDoc, NoteMeta,
+    NoteMetaPatch, NoteSummary, NoteType, NoteUpdateMetaArgs, NotesFilterArgs, PathCompleteArgs,
+    PathEntry, ReadNoteArgs, RelPathArgs, RelatedNoteItem, RelatedReason, RenameNoteArgs,
+    SaveAsNoteArgs, SaveImageArgs, SavedImageResult, ScanUnusedAssetsArgs, SearchItemKind,
+    SearchQueryArgs, SearchResponse, SearchResultItem, SearchSource, TagNode, TagRenameArgs,
+    TagRenameResult, TodoBoardGroup, TodoBoardItem, UnusedAssetEntry, UnusedAssetsScanResult,
+    WriteNoteArgs, WriteResult,
 };
 use crate::domain::settings::{
     EditorSettings, EditorSettingsPatch, EditorTheme, EditorsSettings, EditorsSettingsPatch,
@@ -170,6 +171,9 @@ pub fn collect_types() -> Types {
         .register::<CommandSearchArgs>()
         .register::<RelatedReason>()
         .register::<RelatedNoteItem>()
+        .register::<CollectTodosArgs>()
+        .register::<TodoBoardGroup>()
+        .register::<TodoBoardItem>()
         .register::<TagRenameArgs>()
         .register::<TagRenameResult>()
         .register::<BackfillIdsResult>()

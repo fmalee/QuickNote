@@ -46,6 +46,8 @@ import type {
   RecoverySnapshot,
   RelPathArgs,
   RelatedNoteItem,
+  TodoBoardGroup,
+  CollectTodosArgs,
   RenameNoteArgs,
   ResolveExternalArgs,
   ResolvedTarget,
@@ -287,6 +289,10 @@ export function commandsSearch(args: CommandSearchArgs): Promise<CommandEntry[]>
 
 export function notesGetRelated(args: RelPathArgs): Promise<RelatedNoteItem[]> {
   return invoke<RelatedNoteItem[]>('notes_get_related', { args });
+}
+
+export function notesCollectTodos(args: CollectTodosArgs): Promise<TodoBoardGroup[]> {
+  return invoke<TodoBoardGroup[]>('notes_collect_todos', { args });
 }
 
 export function tagsBatchRename(args: TagRenameArgs): Promise<TagRenameResult> {

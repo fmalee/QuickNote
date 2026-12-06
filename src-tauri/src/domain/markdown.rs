@@ -147,6 +147,89 @@ pub fn extract_headings(body: &str) -> Vec<OutlineHeading> {
     headings
 }
 
+/// One checkbox task found under a watched heading (`line` is 1-based within the note body).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TodoSectionItem {
+    pub line: u32,
+    pub checked: bool,
+    pub text: String,
+    pub heading: String,
+}
+
+fn parse_task_line(line: &str) -> Option<(bool, String)> {
+    let trimmed = line.trim_start();
+    let rest = trimmed
+        .strip_prefix("- ")
+        .or_else(|| trimmed.strip_prefix("* "))
+        .or_else(|| trimmed.strip_prefix("+ "))?;
+    let rest = rest.trim_start();
+    let (checked, text) = if let Some(t) = rest.strip_prefix("[ ]") {
+        (false, t)
+    } else {
+        let t = rest
+            .strip_prefix("[x]")
+            .or_else(|| rest.strip_prefix("[X]"))?;
+        (true, t)
+    };
+    let text = text.trim();
+    if text.is_empty() {
+        return None;
+    }
+    Some((checked, text.to_string()))
+}
+
+/// Collects `- [ ]` / `- [x]` tasks under headings whose text equals one of `heading_names`
+/// (case-insensitive). A section ends at the next heading of the same or higher level.
+pub fn extract_todo_items(body: &str, heading_names: &[String]) -> Vec<TodoSectionItem> {
+    let wanted: Vec<String> = heading_names
+        .iter()
+        .map(|h| h.trim().to_lowercase())
+        .filter(|h| !h.is_empty())
+        .collect();
+    if wanted.is_empty() {
+        return Vec::new();
+    }
+    let headings = extract_headings(body);
+    let lines: Vec<&str> = body.lines().collect();
+    let mut out = Vec::new();
+    let mut covered_until: u32 = 0;
+
+    for (idx, heading) in headings.iter().enumerate() {
+        if heading.line <= covered_until || !wanted.contains(&heading.text.to_lowercase()) {
+            continue;
+        }
+        let end_line = headings[idx + 1..]
+            .iter()
+            .find(|next| next.level <= heading.level)
+            .map(|next| next.line)
+            .unwrap_or(lines.len() as u32 + 1);
+        covered_until = end_line.saturating_sub(1);
+        let mut fence = false;
+        for line_no in (heading.line + 1)..end_line {
+            let Some(line) = lines.get((line_no - 1) as usize) else {
+                break;
+            };
+            let t = line.trim_start();
+            if t.starts_with("```") || t.starts_with("~~~") {
+                fence = !fence;
+                continue;
+            }
+            if fence {
+                continue;
+            }
+            if let Some((checked, text)) = parse_task_line(line) {
+                out.push(TodoSectionItem {
+                    line: line_no,
+                    checked,
+                    text,
+                    heading: heading.text.clone(),
+                });
+            }
+        }
+    }
+    out
+}
+
 fn parse_atx_heading(trimmed: &str) -> Option<(u8, &str)> {
     let hashes = trimmed.bytes().take_while(|&b| b == b'#').count();
     if hashes == 0 || hashes > 6 {

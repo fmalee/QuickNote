@@ -498,3 +498,31 @@ pub struct CleanUnusedAssetsResult {
     pub skipped_recent_count: u32,
     pub failed_count: u32,
 }
+
+/// Arguments for `notes_collect_todos`: heading names to aggregate across the library.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct CollectTodosArgs {
+    pub headings: Vec<String>,
+}
+
+/// One task line under a watched heading.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct TodoBoardItem {
+    /// 1-based line within the note body (frontmatter stripped).
+    pub line: u32,
+    pub checked: bool,
+    pub text: String,
+    pub heading: String,
+}
+
+/// Tasks collected from a single note.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct TodoBoardGroup {
+    pub rel_path: String,
+    pub abs_path: String,
+    pub title: String,
+    pub items: Vec<TodoBoardItem>,
+}

@@ -3,6 +3,7 @@ mod crud;
 mod media;
 mod nav;
 mod search;
+mod todos;
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -27,6 +28,7 @@ pub use media::{
 };
 pub use nav::{notes_get_tree_and_tags, notes_list};
 pub use search::{commands_search, notes_get_related, search_notes_and_files};
+pub use todos::notes_collect_todos;
 
 static ULID_SEQ: AtomicU64 = AtomicU64::new(1);
 
