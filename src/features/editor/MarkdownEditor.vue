@@ -126,7 +126,52 @@ const editorMaxWidth = computed<string>(() => {
   const maxWidth = editorSettings.value?.maxWidth ?? 900;
   return maxWidth === 0 ? '100%' : `${maxWidth}px`;
 });
-const editorFontSize = computed<string>(() => `${editorSettings.value?.fontSize ?? 14}px`);
+const MIN_ZOOM_FONT_SIZE = 8;
+const MAX_ZOOM_FONT_SIZE = 48;
+/** 窗口级临时字号（px）：不写入设置，窗口关闭即失效；null 表示使用设置值。 */
+const zoomFontSize = ref<number | null>(null);
+const baseFontSize = computed<number>(() => editorSettings.value?.fontSize ?? 14);
+const editorFontSize = computed<string>(() => `${zoomFontSize.value ?? baseFontSize.value}px`);
+
+function clampZoomFontSize(size: number): number {
+  return Math.min(MAX_ZOOM_FONT_SIZE, Math.max(MIN_ZOOM_FONT_SIZE, Math.round(size * 2) / 2));
+}
+
+function setZoomFontSize(size: number): void {
+  const next = clampZoomFontSize(size);
+  zoomFontSize.value = next === baseFontSize.value ? null : next;
+  view?.requestMeasure();
+}
+
+function handleZoomWheel(event: WheelEvent): void {
+  if (!event.metaKey && !event.ctrlKey) {
+    return;
+  }
+  event.preventDefault();
+  const current = zoomFontSize.value ?? baseFontSize.value;
+  setZoomFontSize(current * Math.exp(-event.deltaY * 0.01));
+}
+
+let pinchStartSize = 0;
+let removeZoomListeners: (() => void) | null = null;
+
+function handlePinchStart(event: Event): void {
+  event.preventDefault();
+  pinchStartSize = zoomFontSize.value ?? baseFontSize.value;
+}
+
+function handlePinchChange(event: Event): void {
+  event.preventDefault();
+  const scale = (event as Event & { scale?: number }).scale;
+  if (typeof scale === 'number' && scale > 0 && pinchStartSize > 0) {
+    setZoomFontSize(pinchStartSize * scale);
+  }
+}
+
+function handlePinchEnd(event: Event): void {
+  event.preventDefault();
+}
+
 const editorLineHeight = computed<string>(() => String(editorSettings.value?.lineHeight ?? 1.6));
 const editorProseFontFamily = computed<string>(() =>
   resolveEditorProseFontFamily(editorSettings.value?.fontFamily),
@@ -1080,6 +1125,16 @@ function handleVisibilityChange(): void {
 function handleKeyDown(event: KeyboardEvent): void {
   if (event.metaKey) {
     isMetaPressed.value = true;
+    if (
+      event.code === 'Digit0' &&
+      !event.altKey &&
+      !event.shiftKey &&
+      zoomFontSize.value !== null
+    ) {
+      event.preventDefault();
+      zoomFontSize.value = null;
+      view?.requestMeasure();
+    }
   }
 }
 
@@ -1301,6 +1356,19 @@ onMounted(() => {
   if (typeof document !== 'undefined') {
     document.addEventListener('visibilitychange', handleVisibilityChange);
   }
+  const zoomEl = containerRef.value;
+  if (zoomEl && typeof zoomEl.addEventListener === 'function') {
+    zoomEl.addEventListener('wheel', handleZoomWheel, { passive: false });
+    zoomEl.addEventListener('gesturestart', handlePinchStart);
+    zoomEl.addEventListener('gesturechange', handlePinchChange);
+    zoomEl.addEventListener('gestureend', handlePinchEnd);
+    removeZoomListeners = () => {
+      zoomEl.removeEventListener('wheel', handleZoomWheel);
+      zoomEl.removeEventListener('gesturestart', handlePinchStart);
+      zoomEl.removeEventListener('gesturechange', handlePinchChange);
+      zoomEl.removeEventListener('gestureend', handlePinchEnd);
+    };
+  }
   void onWindowFileDrop((payload) => {
     void processDroppedImagePaths(payload);
   })
@@ -1317,6 +1385,8 @@ onMounted(() => {
 });
 
 onUnmounted(() => {
+  removeZoomListeners?.();
+  removeZoomListeners = null;
   if (currentTabKey) {
     saveCurrentViewSnapshot();
   }
